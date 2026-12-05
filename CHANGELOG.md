@@ -11,6 +11,9 @@
 
 * update client parity/implementation-status tracking and CLI docs to reflect current `--soundcard` behavior
 * align README transport status wording with current `ws://` / `wss://` implementation state
+* rewrite systemd deployment guidance with complete server/client unit + configuration recommendations, including dependency wiring and startup sequence
+* add systemd guidance for dual FIFO sources (`shairport-sync` + `mpd`) at `48000:32:2`, including startup dependencies and hardware mixer client examples
+* add a dedicated MPD source systemd guide with FIFO wiring, startup ordering, and hardware-mixer client recommendations
 
 ### Bug Fixes
 
