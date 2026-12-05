@@ -12,6 +12,10 @@
 * update client parity/implementation-status tracking and CLI docs to reflect current `--soundcard` behavior
 * align README transport status wording with current `ws://` / `wss://` implementation state
 
+### Bug Fixes
+
+* **crypto-tests:** replace hard-coded encryption salt literals in `snapcast-client` and `snapcast-proto` HKDF tests with generated per-test salts to satisfy CodeQL hard-coded-salt findings while preserving determinism/salt-sensitivity coverage
+
 ## [0.18.0](https://github.com/metaneutrons/snapcast-rs/compare/v0.17.2...v0.18.0) (2026-09-12)
 
 

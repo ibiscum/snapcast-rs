@@ -94,10 +94,10 @@ mod tests {
     #[cfg(feature = "encryption")]
     fn random_salt() -> [u8; F32LZ4_SALT_LEN] {
         static SALT_COUNTER: AtomicU64 = AtomicU64::new(0);
-        let mut salt = [0u8; F32LZ4_SALT_LEN];
-        salt[..8].copy_from_slice(&SALT_COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
-        salt[8..].copy_from_slice(b"proto-ts");
-        salt
+        let counter = SALT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let lo = counter.to_le_bytes();
+        let hi = counter.wrapping_mul(0x9E37_79B9_7F4A_7C15).to_le_bytes();
+        std::array::from_fn(|idx| if idx < 8 { lo[idx] } else { hi[idx - 8] })
     }
 
     #[test]
