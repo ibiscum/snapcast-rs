@@ -14,10 +14,13 @@ name: "CodeQL Advanced"
 on:
   push:
     branches: [ "develop" ]
+    branches: [ "develop" ]
   pull_request:
     branches: [ "develop" ]
-  schedule:
-    - cron: '32 19 * * 4'
+  workflow_dispatch:
+  #schedule:
+  #  - cron: '32 19 * * 4'
+
 
 jobs:
   analyze:
