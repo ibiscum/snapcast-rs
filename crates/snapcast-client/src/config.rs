@@ -9,9 +9,9 @@ use snapcast_proto::SampleFormat;
 pub struct ServerSettings {
     /// Connection scheme.
     ///
-    /// Snapcast audio streaming currently supports only `"tcp"`.
-    /// Other schemes may be accepted by higher-level parsers for future
-    /// compatibility, but the runtime transport rejects unsupported schemes.
+    /// Valid values are `"tcp"` (always), `"ws"` (with `websocket` feature),
+    /// and `"wss"` (with `tls` feature). This settings layer stores the raw
+    /// value; runtime transport setup validates feature availability.
     pub scheme: String,
     /// Server hostname or IP.
     pub host: String,
@@ -237,6 +237,21 @@ mod tests {
         let s = ServerSettings::default();
         assert_eq!(s.scheme, snapcast_proto::SCHEME_TCP);
         assert_eq!(s.port, snapcast_proto::DEFAULT_STREAM_PORT);
+    }
+
+    #[test]
+    fn server_scheme_field_preserves_websocket_variants() {
+        let ws = ServerSettings {
+            scheme: snapcast_proto::SCHEME_WS.into(),
+            ..ServerSettings::default()
+        };
+        assert_eq!(ws.scheme, snapcast_proto::SCHEME_WS);
+
+        let wss = ServerSettings {
+            scheme: snapcast_proto::SCHEME_WSS.into(),
+            ..ServerSettings::default()
+        };
+        assert_eq!(wss.scheme, snapcast_proto::SCHEME_WSS);
     }
 
     #[test]

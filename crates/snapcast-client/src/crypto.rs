@@ -99,6 +99,7 @@ mod tests {
         let salt = random_salt();
         let nonce = random_nonce();
         let chunk = encrypt_chunk(psk, &salt, nonce, b"");
+        assert_eq!(chunk.len(), CRYPTO_NONCE_LEN + CRYPTO_TAG_LEN);
 
         let dec = ChunkDecryptor::new(psk, &salt);
         let out = dec.decrypt(&chunk).unwrap();
@@ -123,7 +124,7 @@ mod tests {
     }
 
     #[test]
-    fn decrypt_exact_minimum_length_is_rejected() {
+    fn decrypt_exact_minimum_length_invalid_frame_is_rejected() {
         let salt = random_salt();
         let dec = ChunkDecryptor::new("key", &salt);
         let frame = vec![0u8; CRYPTO_NONCE_LEN + CRYPTO_TAG_LEN];

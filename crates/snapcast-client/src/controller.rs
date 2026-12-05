@@ -485,12 +485,10 @@ fn samples_to_f32(data: &[u8], format: SampleFormat, encoding: SampleEncoding) -
                 .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / i16::MAX as f32)
                 .collect(),
             24 => data
-                .as_chunks::<4>()
-                .0
-                .iter()
+                .chunks_exact(3)
                 .map(|c| {
-                    i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32
-                        / snapcast_proto::PCM_24BIT_MAX
+                    let sign = if (c[2] & 0x80) != 0 { 0xFF } else { 0x00 };
+                    i32::from_le_bytes([c[0], c[1], c[2], sign]) as f32 / snapcast_proto::PCM_24BIT_MAX
                 })
                 .collect(),
             32 => data
@@ -576,8 +574,21 @@ mod tests {
     #[test]
     fn samples_to_f32_24bit_zero() {
         let f = SampleFormat::new(48000, 24, 2);
-        let out = samples_to_f32(&0i32.to_le_bytes(), f, SampleEncoding::PcmInt).unwrap();
+        let out = samples_to_f32(&[0x00, 0x00, 0x00], f, SampleEncoding::PcmInt).unwrap();
         assert_eq!(out, vec![0.0]);
+    }
+
+    #[test]
+    fn samples_to_f32_24bit_sign_extends_correctly() {
+        let f = SampleFormat::new(48000, 24, 2);
+        let max = [0xFF, 0xFF, 0x7F];
+        let min = [0x00, 0x00, 0x80];
+        let out_max = samples_to_f32(&max, f, SampleEncoding::PcmInt).unwrap();
+        let out_min = samples_to_f32(&min, f, SampleEncoding::PcmInt).unwrap();
+        assert_eq!(out_max.len(), 1);
+        assert_eq!(out_min.len(), 1);
+        assert!((out_max[0] - 1.0).abs() < 1e-6);
+        assert!(out_min[0] <= -1.0);
     }
 
     #[test]
@@ -611,6 +622,15 @@ mod tests {
         let out = samples_to_f32(&bytes, f, SampleEncoding::PcmInt).unwrap();
         assert_eq!(out.len(), 1);
         assert!((out[0] - (0x1234i16 as f32 / i16::MAX as f32)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn samples_to_f32_24bit_ignores_trailing_incomplete_sample_bytes() {
+        let f = SampleFormat::new(48000, 24, 2);
+        let bytes = [0x01, 0x00, 0x00, 0xEE]; // one full 24-bit sample + one trailing byte
+        let out = samples_to_f32(&bytes, f, SampleEncoding::PcmInt).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!((out[0] - (1.0 / snapcast_proto::PCM_24BIT_MAX)).abs() < 1e-9);
     }
 
     #[test]

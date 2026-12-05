@@ -29,13 +29,14 @@ rustls-native-certs = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 rubato = { workspace = true, optional = true }
 audioadapter-buffers = { workspace = true, optional = true }
+rtrb = { version = "0.3", optional = true }
 lz4_flex = { version = "^0.14.2", optional = true }
 
 [features]
 default = []
 websocket = ["dep:tokio-tungstenite", "dep:futures-util"]
 tls = ["websocket", "dep:tokio-rustls", "dep:rustls", "dep:rustls-native-certs"]
-resampler = ["dep:rubato", "dep:audioadapter-buffers"]
+resampler = ["dep:rubato", "dep:audioadapter-buffers", "dep:rtrb"]
 f32lz4 = ["dep:lz4_flex"]
 encryption = ["f32lz4", "dep:chacha20poly1305", "snapcast-proto/encryption"]
 custom-protocol = ["snapcast-proto/custom-protocol"]

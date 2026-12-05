@@ -4,6 +4,7 @@
 
 use anyhow::{Result, ensure};
 use audioadapter_buffers::direct::InterleavedSlice;
+use rtrb::{Consumer, Producer, RingBuffer};
 use rubato::{Fft, FixedSync, Resampler as RubatoResampler};
 use snapcast_proto::SampleFormat;
 
@@ -16,6 +17,8 @@ pub struct Resampler {
     in_encoding: SampleEncoding,
     out_format: SampleFormat,
     channels: usize,
+    input_scratch: Vec<f64>,
+    output_scratch: Vec<f64>,
 }
 
 impl Resampler {
@@ -54,6 +57,8 @@ impl Resampler {
             channels,
             FixedSync::Input,
         )?;
+        let input_frames = resampler.input_frames_next();
+        let output_frames = resampler.output_frames_next();
 
         Ok(Some(Self {
             resampler,
@@ -61,12 +66,19 @@ impl Resampler {
             in_encoding,
             out_format,
             channels,
+            input_scratch: vec![0.0; input_frames * channels],
+            output_scratch: vec![0.0; output_frames * channels],
         }))
     }
 
     /// Number of complete input frames required by each call to [`Self::process`].
     pub fn input_frames(&self) -> usize {
         self.resampler.input_frames_next()
+    }
+
+    /// Number of output frames currently produced per [`Self::process`] call.
+    pub fn output_frames(&self) -> usize {
+        self.resampler.output_frames_next()
     }
 
     /// Filter delay in output frames.
@@ -79,7 +91,7 @@ impl Resampler {
     /// Trailing partial-frame bytes are ignored. An incorrect number of
     /// complete frames returns an error without consuming any input.
     /// Output is interleaved little-endian f32 and may be empty while an FFT
-    /// block accumulates.
+    /// block accumulates. Scratch buffers are allocated once and reused.
     pub fn process(&mut self, data: &mut Vec<u8>) -> Result<()> {
         let sample_size = usize::from(self.in_format.sample_size());
         let frame_size = self.channels * sample_size;
@@ -89,8 +101,12 @@ impl Resampler {
             in_frames == expected,
             "resampler needs {expected} input frames, got {in_frames}"
         );
+        let in_samples = in_frames * self.channels;
+        if self.input_scratch.len() != in_samples {
+            self.input_scratch.resize(in_samples, 0.0);
+        }
 
-        let mut interleaved_in = vec![0.0; in_frames * self.channels];
+        let mut sample_index = 0usize;
         for (frame_idx, frame_bytes) in data.chunks_exact(frame_size).enumerate() {
             for (ch, sample_bytes) in frame_bytes.chunks_exact(sample_size).enumerate() {
                 let sample = match sample_size {
@@ -106,11 +122,16 @@ impl Resampler {
                     ])
                         as f64,
                     4 if self.in_format.bits() == 24 => {
+                        let sign = if (sample_bytes[2] & 0x80) != 0 {
+                            0xFF
+                        } else {
+                            0x00
+                        };
                         i32::from_le_bytes([
                             sample_bytes[0],
                             sample_bytes[1],
                             sample_bytes[2],
-                            sample_bytes[3],
+                            sign,
                         ]) as f64
                             / snapcast_proto::PCM_24BIT_MAX as f64
                     }
@@ -125,19 +146,32 @@ impl Resampler {
                     }
                     _ => unreachable!("input format validated at construction"),
                 };
-                interleaved_in[frame_idx * self.channels + ch] = sample;
+                let idx = frame_idx * self.channels + ch;
+                debug_assert_eq!(idx, sample_index);
+                self.input_scratch[sample_index] = sample;
+                sample_index += 1;
             }
         }
 
-        let in_adapter = InterleavedSlice::new(&interleaved_in, self.channels, in_frames)?;
-        let output = self.resampler.process(&in_adapter, None)?;
-        let output_samples = output.take_data();
-        let out_frames = output_samples.len() / self.channels;
-        data.clear();
-        data.reserve(out_frames * self.channels * 4);
+        let out_frames_cap = self.resampler.output_frames_next();
+        let out_samples_cap = out_frames_cap * self.channels;
+        if self.output_scratch.len() != out_samples_cap {
+            self.output_scratch.resize(out_samples_cap, 0.0);
+        }
 
-        for sample in output_samples {
-            data.extend_from_slice(&(sample as f32).to_le_bytes());
+        let in_adapter = InterleavedSlice::new(&self.input_scratch, self.channels, in_frames)?;
+        let mut out_adapter =
+            InterleavedSlice::new_mut(&mut self.output_scratch, self.channels, out_frames_cap)?;
+        let (_, out_frames) = self
+            .resampler
+            .process_into_buffer(&in_adapter, &mut out_adapter, None)?;
+        let out_samples = out_frames * self.channels;
+
+        data.clear();
+        data.reserve(out_samples * 4);
+
+        for sample in &self.output_scratch[..out_samples] {
+            data.extend_from_slice(&(*sample as f32).to_le_bytes());
         }
 
         Ok(())
@@ -151,6 +185,129 @@ impl Resampler {
     /// Output format: same channels as input, 32-bit, at the target rate.
     pub fn output_format(&self) -> SampleFormat {
         SampleFormat::new(self.out_format.rate(), 32, self.in_format.channels())
+    }
+}
+
+/// Lock-free SPSC buffering bridge between variable-sized producers/consumers
+/// and fixed-size resampler blocks.
+pub struct SpscResamplerBridge {
+    inner: Resampler,
+    input_producer: Producer<u8>,
+    input_consumer: Consumer<u8>,
+    output_producer: Producer<u8>,
+    output_consumer: Consumer<u8>,
+    input_block: Vec<u8>,
+    process_block: Vec<u8>,
+    pop_block: Vec<u8>,
+    input_block_bytes: usize,
+    output_block_bytes_cap: usize,
+}
+
+impl SpscResamplerBridge {
+    /// Create a lock-free bridge around a fixed-block resampler.
+    ///
+    /// `input_capacity_frames` and `output_capacity_frames` define the queue
+    /// capacities (in frames) on the producer and consumer sides.
+    pub fn new(
+        inner: Resampler,
+        input_capacity_frames: usize,
+        output_capacity_frames: usize,
+    ) -> Result<Self> {
+        let input_frame_size = usize::from(inner.in_format.frame_size());
+        let output_frame_size = usize::from(inner.output_format().frame_size());
+        let input_block_bytes = inner.input_frames() * input_frame_size;
+        let output_block_bytes_cap = inner.output_frames() * output_frame_size;
+
+        ensure!(input_capacity_frames > 0, "input ring capacity must be > 0 frames");
+        ensure!(
+            output_capacity_frames > 0,
+            "output ring capacity must be > 0 frames"
+        );
+        ensure!(
+            input_capacity_frames * input_frame_size >= input_block_bytes,
+            "input ring must hold at least one full resampler block"
+        );
+        ensure!(
+            output_capacity_frames * output_frame_size >= output_block_bytes_cap,
+            "output ring must hold at least one full resampler block"
+        );
+
+        let (input_producer, input_consumer) =
+            RingBuffer::<u8>::new(input_capacity_frames * input_frame_size);
+        let (output_producer, output_consumer) =
+            RingBuffer::<u8>::new(output_capacity_frames * output_frame_size);
+
+        Ok(Self {
+            inner,
+            input_producer,
+            input_consumer,
+            output_producer,
+            output_consumer,
+            input_block: vec![0u8; input_block_bytes],
+            process_block: vec![0u8; input_block_bytes],
+            pop_block: Vec::new(),
+            input_block_bytes,
+            output_block_bytes_cap,
+        })
+    }
+
+    /// Pushes as many input bytes as fit into the input ring.
+    pub fn push_input(&mut self, data: &[u8]) -> usize {
+        let (pushed, _) = self.input_producer.push_partial_slice(data);
+        pushed.len()
+    }
+
+    /// Process all currently possible full blocks.
+    ///
+    /// Returns the number of blocks processed.
+    pub fn process_available(&mut self) -> Result<usize> {
+        let mut processed = 0usize;
+        while self.input_consumer.slots() >= self.input_block_bytes
+            && self.output_producer.slots() >= self.output_block_bytes_cap
+        {
+            self.input_consumer
+                .pop_entire_slice(&mut self.input_block)
+                .map_err(|e| anyhow::anyhow!("input ring pop failed: {e}"))?;
+
+            self.process_block.resize(self.input_block_bytes, 0);
+            self.process_block.copy_from_slice(&self.input_block);
+            self.inner.process(&mut self.process_block)?;
+
+            self.output_producer
+                .push_entire_slice(&self.process_block)
+                .map_err(|e| anyhow::anyhow!("output ring push failed: {e}"))?;
+            processed += 1;
+        }
+        Ok(processed)
+    }
+
+    /// Pop resampled output as interleaved f32 samples.
+    ///
+    /// Returns the number of f32 samples written to `out`.
+    pub fn pop_output_f32(&mut self, out: &mut [f32]) -> usize {
+        let sample_count = out.len().min(self.output_consumer.slots() / 4);
+        if sample_count == 0 {
+            return 0;
+        }
+        let byte_count = sample_count * 4;
+        self.pop_block.resize(byte_count, 0);
+        let (popped, _) = self
+            .output_consumer
+            .pop_partial_slice(&mut self.pop_block[..byte_count]);
+        let popped_samples = popped.len() / 4;
+        for (dst, src) in out
+            .iter_mut()
+            .take(popped_samples)
+            .zip(self.pop_block[..popped_samples * 4].as_chunks::<4>().0.iter())
+        {
+            *dst = f32::from_le_bytes(*src);
+        }
+        popped_samples
+    }
+
+    /// Number of resampled output samples currently buffered.
+    pub fn buffered_output_samples(&self) -> usize {
+        self.output_consumer.slots() / 4
     }
 }
 
@@ -328,5 +485,139 @@ mod tests {
             .unwrap();
         r.process(&mut data).unwrap();
         assert_eq!(data, exact);
+    }
+
+    #[test]
+    fn resample_24bit_ignores_padding_byte() {
+        let input = SampleFormat::new(44100, 24, 2);
+        let output = SampleFormat::new(48000, 32, 2);
+        let mut a = make_resampler(input, output, SampleEncoding::PcmInt, 441);
+        let mut b = make_resampler(input, output, SampleEncoding::PcmInt, 441);
+
+        let frame_with_zero_padding = [
+            0x00, 0x00, 0x20, 0x00, // +0.25 with zero padding byte
+            0x00, 0x00, 0xC0, 0x00, // -0.5 with zero padding byte
+        ];
+        let frame_with_noisy_padding = [
+            0x00, 0x00, 0x20, 0x7F, // same +0.25 sample, different padding byte
+            0x00, 0x00, 0xC0, 0x11, // same -0.5 sample, different padding byte
+        ];
+
+        let mut data_a = frame_with_zero_padding.repeat(441);
+        let mut data_b = frame_with_noisy_padding.repeat(441);
+        a.process(&mut data_a).unwrap();
+        b.process(&mut data_b).unwrap();
+        data_a = frame_with_zero_padding.repeat(441);
+        data_b = frame_with_noisy_padding.repeat(441);
+        a.process(&mut data_a).unwrap();
+        b.process(&mut data_b).unwrap();
+
+        let floats_a: Vec<f32> = data_a
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect();
+        let floats_b: Vec<f32> = data_b
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect();
+        assert_eq!(floats_a.len(), floats_b.len());
+        for (lhs, rhs) in floats_a.iter().zip(floats_b.iter()) {
+            assert!((lhs - rhs).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn process_reuses_scratch_buffer_capacities() {
+        let input = SampleFormat::new(44100, 16, 2);
+        let output = SampleFormat::new(48000, 16, 2);
+        let mut r = make_resampler(input, output, SampleEncoding::PcmInt, 441);
+        let in_cap = r.input_scratch.capacity();
+        let out_cap = r.output_scratch.capacity();
+
+        for _ in 0..3 {
+            let mut data = vec![0u8; 441 * usize::from(input.frame_size())];
+            r.process(&mut data).unwrap();
+        }
+
+        assert_eq!(r.input_scratch.capacity(), in_cap);
+        assert_eq!(r.output_scratch.capacity(), out_cap);
+    }
+
+    #[test]
+    fn spsc_bridge_preserves_resampled_order_for_variable_push_pop_sizes() {
+        let input = SampleFormat::new(44_100, 32, 2);
+        let output = SampleFormat::new(48_000, 32, 2);
+        let mut bridge = SpscResamplerBridge::new(
+            make_resampler(input, output, SampleEncoding::Float32, 882),
+            882 * 3,
+            960 * 3,
+        )
+        .unwrap();
+        let mut reference = make_resampler(input, output, SampleEncoding::Float32, 882);
+
+        let source: Vec<u8> = (0..2_646)
+            .flat_map(|i| [(i as f32 * 0.03).sin(), -(i as f32 * 0.07).cos()])
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let expected: Vec<f32> = source
+            .as_chunks::<{ 882 * 8 }>()
+            .0
+            .iter()
+            .flat_map(|chunk| {
+                let mut block = chunk.to_vec();
+                reference.process(&mut block).unwrap();
+                block
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(f32::from_le_bytes)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+
+        let mut cursor = 0usize;
+        let mut actual = Vec::new();
+        let mut sample_buf = vec![0.0f32; 257];
+        let push_sizes = [13usize, 101, 2048, 77, 4096, 12, 1500];
+        let mut push_idx = 0usize;
+
+        while cursor < source.len() || bridge.buffered_output_samples() > 0 {
+            if cursor < source.len() {
+                let target = push_sizes[push_idx % push_sizes.len()];
+                push_idx += 1;
+                let end = (cursor + target).min(source.len());
+                let pushed = bridge.push_input(&source[cursor..end]);
+                cursor += pushed;
+            }
+            bridge.process_available().unwrap();
+            loop {
+                let got = bridge.pop_output_f32(&mut sample_buf);
+                if got == 0 {
+                    break;
+                }
+                actual.extend_from_slice(&sample_buf[..got]);
+            }
+        }
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn spsc_bridge_requires_capacity_for_one_full_block() {
+        let input = SampleFormat::new(44_100, 16, 2);
+        let output = SampleFormat::new(48_000, 32, 2);
+        let err = SpscResamplerBridge::new(
+            make_resampler(input, output, SampleEncoding::PcmInt, 441),
+            100,
+            100,
+        )
+        .err()
+        .expect("insufficient ring capacity must fail");
+        assert!(err.to_string().contains("must hold at least one full resampler block"));
     }
 }

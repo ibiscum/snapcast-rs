@@ -167,12 +167,13 @@ Recommended pattern: put runtime flags in an environment file and keep the unit 
 Example `/etc/default/snapclient-rs`:
 
 ```bash
-SNAPCLIENT_SERVER_URL="tcp://127.0.0.1:1704"
-SNAPCLIENT_ARGS="--soundcard default --latency 50 --mixer hardware --logsink system"
+SNAPCLIENT_SERVER_URL="ws://127.0.0.1:1780"
+SNAPCLIENT_ARGS="--soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital --logsink system"
 # Optional with encryption feature/build:
 # SNAPCLIENT_ARGS="$SNAPCLIENT_ARGS --encryption-psk=...secret..."
 # Optional explicit ALSA mixer control:
 # SNAPCLIENT_ARGS="$SNAPCLIENT_ARGS --mixer hardware:PCM"
+# WebSocket transport requires a snapclient-rs build with the `websocket` feature.
 ```
 
 ---
@@ -188,7 +189,7 @@ After=network-online.target pipewire.service pipewire-pulse.service wireplumber.
 [Service]
 Type=simple
 EnvironmentFile=-%h/.config/snapclient-rs/env
-ExecStart=/usr/local/bin/snapclient-rs ${SNAPCLIENT_SERVER_URL:-tcp://127.0.0.1:1704} ${SNAPCLIENT_ARGS}
+ExecStart=/usr/local/bin/snapclient-rs ${SNAPCLIENT_SERVER_URL:-ws://127.0.0.1:1780} ${SNAPCLIENT_ARGS}
 Restart=always
 RestartSec=2
 
@@ -209,7 +210,7 @@ WantedBy=default.target
 User env file example `~/.config/snapclient-rs/env`:
 
 ```bash
-SNAPCLIENT_SERVER_URL=tcp://192.168.1.50:1704
+SNAPCLIENT_SERVER_URL=ws://192.168.1.50:1780
 SNAPCLIENT_ARGS=--soundcard default --latency 60 --mixer hardware
 ```
 
@@ -240,7 +241,7 @@ Type=simple
 User=snapcast
 Group=audio
 EnvironmentFile=-/etc/default/snapclient-rs
-ExecStart=/usr/local/bin/snapclient-rs ${SNAPCLIENT_SERVER_URL:-tcp://127.0.0.1:1704} ${SNAPCLIENT_ARGS}
+ExecStart=/usr/local/bin/snapclient-rs ${SNAPCLIENT_SERVER_URL:-ws://127.0.0.1:1780} ${SNAPCLIENT_ARGS}
 Restart=always
 RestartSec=2
 
@@ -282,11 +283,72 @@ journalctl --user -u snapclient-rs.service -n 100 --no-pager
 
 ## 8) Common failure patterns
 
-- **Pipe not available**: FIFO path missing at startup.
-  - Fix with `RuntimeDirectory` + `ExecStartPre=mkfifo` in server unit.
-- **Client starts before server**:
-  - keep `Restart=always`; for strict ordering use system-service variant with `After=snapserver-rs.service`.
-- **No audio device**:
-  - verify PipeWire user services (user mode) or ALSA device permissions (system mode).
-- **Realtime priority errors**:
-  - relax/remove `LimitRTPRIO`/`Nice`, or configure host policy/rtkit accordingly.
+### Pipe not available (`pipe:///...`)
+
+If logs show:
+
+```text
+Pipe not available, retrying path="/tmp/snapfifo" error=No such file or directory (os error 2)
+```
+
+the configured FIFO does not exist yet.
+
+Quick manual fix:
+
+```bash
+rm -f /tmp/snapfifo
+mkfifo /tmp/snapfifo
+snapserver-rs --source "pipe:///tmp/snapfifo?name=Music"
+```
+
+Then feed audio in a second shell:
+
+```bash
+ffmpeg -re -i music.mp3 -f s16le -ar 48000 -ac 2 pipe:1 > /tmp/snapfifo
+```
+
+Service-safe fix (recommended):
+- use `RuntimeDirectory=snapcast`
+- recreate FIFO in `ExecStartPre` on every start
+
+```ini
+RuntimeDirectory=snapcast
+ExecStartPre=/usr/bin/rm -f /run/snapcast/snapfifo
+ExecStartPre=/usr/bin/mkfifo -m 0666 /run/snapcast/snapfifo
+ExecStart=/usr/local/bin/snapserver-rs --source pipe:///run/snapcast/snapfifo?name=Music
+```
+
+### mDNS discovers `fe80::...` but client cannot connect
+
+If logs show a discovered `fe80::...` host followed by connection failures,
+you are likely hitting IPv6 link-local scope issues.
+
+Use one of these:
+
+```bash
+# 1) Explicit IPv6 link-local with interface scope (replace wlan0)
+snapclient-rs "tcp://[fe80::9afe:54ff:fe1c:f51f%wlan0]:1704"
+
+# 2) Stable IPv4
+snapclient-rs tcp://192.168.1.50:1704
+
+# 3) Hostname
+snapclient-rs tcp://snapserver.local:1704
+```
+
+For long-running services, prefer an explicit server target in `ExecStart`
+instead of relying on auto-discovery.
+
+### Client starts before server
+
+Keep `Restart=always`; for strict dependency ordering use the system-service
+variant with `After=snapserver-rs.service`.
+
+### No audio device
+
+Verify PipeWire user services (user mode) or ALSA device permissions (system
+mode).
+
+### Realtime priority errors
+
+Relax/remove `LimitRTPRIO`/`Nice`, or configure host policy/rtkit accordingly.

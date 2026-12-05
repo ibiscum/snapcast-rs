@@ -3,7 +3,7 @@
 use std::{net::Ipv6Addr, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
 
 use snapcast_client::config::{self, Auth, ClientSettings, MixerMode, ServerSettings};
 
@@ -104,6 +104,15 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// Parse CLI args with dynamic version text that includes compile-time options.
+    pub fn parse_with_build_info() -> Self {
+        let version: &'static str = Box::leak(version_with_compile_options().into_boxed_str());
+        let mut cmd = Self::command();
+        cmd = cmd.version(version).long_version(version);
+        let matches = cmd.get_matches();
+        Self::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+    }
+
     /// Parse CLI args and build a [`ClientSettings`].
     pub fn into_settings(self) -> Result<ClientSettings> {
         let legacy_host = self.host.clone();
@@ -245,6 +254,38 @@ impl Cli {
     }
 }
 
+fn version_with_compile_options() -> String {
+    let options = compile_time_options();
+    if options.is_empty() {
+        env!("CARGO_PKG_VERSION").to_string()
+    } else {
+        format!(
+            "{}\ncompile-time options: {}",
+            env!("CARGO_PKG_VERSION"),
+            options.join(", ")
+        )
+    }
+}
+
+fn compile_time_options() -> Vec<&'static str> {
+    let mut options = Vec::new();
+    #[cfg(feature = "mdns")]
+    options.push("feature=mdns");
+    #[cfg(feature = "f32lz4")]
+    options.push("feature=f32lz4");
+    #[cfg(feature = "websocket")]
+    options.push("feature=websocket");
+    #[cfg(feature = "tls")]
+    options.push("feature=tls");
+    #[cfg(feature = "resampler")]
+    options.push("feature=resampler");
+    #[cfg(feature = "custom-protocol")]
+    options.push("feature=custom-protocol");
+    #[cfg(feature = "encryption")]
+    options.push("feature=encryption");
+    options
+}
+
 #[cfg(feature = "mdns")]
 fn default_server_settings() -> ServerSettings {
     ServerSettings {
@@ -384,6 +425,21 @@ fn base64_encode_credentials(user: &str, password: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_output_reports_compile_time_options_consistently() {
+        let version = version_with_compile_options();
+        let options = compile_time_options();
+        assert!(version.starts_with(env!("CARGO_PKG_VERSION")));
+        if options.is_empty() {
+            assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        } else {
+            assert!(version.contains("compile-time options: "));
+            for option in options {
+                assert!(version.contains(option), "{version}");
+            }
+        }
+    }
 
     #[test]
     fn parse_tcp_url() {

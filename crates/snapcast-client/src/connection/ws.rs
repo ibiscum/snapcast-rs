@@ -26,6 +26,39 @@ pub(super) fn frame_config() -> WebSocketConfig {
         .max_frame_size(Some(max_size))
 }
 
+pub(super) fn websocket_url(scheme: &str, host: &str, port: u16) -> String {
+    let host = bracket_ipv6_host(host);
+    format!("{scheme}://{host}:{port}/jsonrpc")
+}
+
+fn bracket_ipv6_host(host: &str) -> String {
+    let (inner, already_bracketed) = if host.starts_with('[') && host.ends_with(']') {
+        (&host[1..host.len() - 1], true)
+    } else {
+        (host, false)
+    };
+
+    if inner.contains(':') {
+        let host = encode_ipv6_zone_for_uri(inner);
+        format!("[{host}]")
+    } else if already_bracketed {
+        format!("[{inner}]")
+    } else {
+        inner.to_string()
+    }
+}
+
+fn encode_ipv6_zone_for_uri(host: &str) -> String {
+    if host.contains("%25") {
+        return host.to_string();
+    }
+    if let Some((addr, zone)) = host.split_once('%') {
+        format!("{addr}%25{zone}")
+    } else {
+        host.to_string()
+    }
+}
+
 /// Send one binary Snapcast frame over a (plain or TLS) WebSocket stream.
 pub(super) async fn send_frame(
     ws: &mut WsStream,
@@ -102,7 +135,7 @@ impl WsConnection {
     ///
     /// A successful upgrade does not imply the peer supports binary Snapcast frames.
     pub async fn connect(&mut self) -> Result<()> {
-        let url = format!("ws://{}:{}/jsonrpc", self.host, self.port);
+        let url = websocket_url("ws", &self.host, self.port);
         let (ws, _) = connect_async_with_config(&url, Some(frame_config()), false)
             .await
             .with_context(|| format!("WebSocket connect to {url}"))?;
@@ -152,12 +185,65 @@ mod tests {
         Ok((client, server_ws))
     }
 
+    #[test]
+    fn websocket_url_brackets_ipv6_hosts() {
+        assert_eq!(
+            websocket_url("ws", "::1", 1780),
+            "ws://[::1]:1780/jsonrpc"
+        );
+        assert_eq!(
+            websocket_url("wss", "fe80::1234%wlan0", 1788),
+            "wss://[fe80::1234%25wlan0]:1788/jsonrpc"
+        );
+        assert_eq!(
+            websocket_url("wss", "[fe80::1234%wlan0]", 1788),
+            "wss://[fe80::1234%25wlan0]:1788/jsonrpc"
+        );
+        assert_eq!(
+            websocket_url("wss", "[fe80::1234%25wlan0]", 1788),
+            "wss://[fe80::1234%25wlan0]:1788/jsonrpc"
+        );
+        assert_eq!(
+            websocket_url("ws", "snapserver.local", 1780),
+            "ws://snapserver.local:1780/jsonrpc"
+        );
+    }
+
+    #[test]
+    fn ws_connection_new_sets_target() {
+        let conn = WsConnection::new("example.invalid", 1780);
+        assert!(conn.ws.is_none());
+        assert_eq!(conn.host, "example.invalid");
+        assert_eq!(conn.port, 1780);
+    }
+
+    #[test]
+    fn disconnect_is_idempotent_when_not_connected() {
+        let mut conn = WsConnection::new("example.invalid", 1780);
+        conn.disconnect();
+        conn.disconnect();
+        assert!(conn.ws.is_none());
+    }
+
     #[tokio::test]
     async fn ws_connection_send_recv_when_not_connected_error() {
         let mut conn = WsConnection::new("localhost", 1704);
         let payload = MessagePayload::Time(Time::default());
         assert!(conn.send(MessageType::Time, &payload).await.is_err());
         assert!(conn.recv().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn connect_failure_includes_ws_context() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener); // Free the port so connect fails predictably.
+
+        let mut conn = WsConnection::new("127.0.0.1", port);
+        let err = conn.connect().await.unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("WebSocket connect to ws://127.0.0.1:"));
+        assert!(msg.contains("/jsonrpc"));
     }
 
     #[tokio::test]

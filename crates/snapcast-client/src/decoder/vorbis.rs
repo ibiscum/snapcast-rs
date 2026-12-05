@@ -27,6 +27,9 @@ fn parse_vorbis_header(payload: &[u8]) -> Result<(SampleFormat, Vec<u8>)> {
     if payload.len() < 28 || &payload[0..4] != b"OggS" {
         bail!("not an Ogg bitstream");
     }
+    if payload[4] != 0 {
+        bail!("unsupported Ogg bitstream version {}", payload[4]);
+    }
 
     // Ogg page header: 27 bytes fixed + segment table
     let num_segments = payload[26] as usize;
@@ -34,21 +37,38 @@ fn parse_vorbis_header(payload: &[u8]) -> Result<(SampleFormat, Vec<u8>)> {
     if payload.len() < header_size {
         bail!("Ogg page header truncated");
     }
+    let segments = &payload[27..header_size];
+    let page_data_len: usize = segments.iter().map(|&v| v as usize).sum();
+    if payload.len() < header_size + page_data_len {
+        bail!("Ogg page data truncated");
+    }
 
-    // First packet starts after the page header
-    let packet_start = header_size;
-    let remaining = &payload[packet_start..];
+    let mut first_packet_len = 0usize;
+    let mut packet_complete = false;
+    for &segment_len in segments {
+        first_packet_len += segment_len as usize;
+        if segment_len < 255 {
+            packet_complete = true;
+            break;
+        }
+    }
+    if !packet_complete {
+        bail!("Vorbis identification packet is incomplete in first Ogg page");
+    }
 
     // Vorbis identification header: type(1) + "vorbis"(6) + version(4) + channels(1) + rate(4)
-    if remaining.len() < 16 {
+    if first_packet_len < 16 {
         bail!("Vorbis identification header too small");
     }
-    if remaining[0] != 1 || &remaining[1..7] != b"vorbis" {
+    let packet_start = header_size;
+    let packet_end = packet_start + first_packet_len;
+    let first_packet = &payload[packet_start..packet_end];
+    if first_packet[0] != 1 || &first_packet[1..7] != b"vorbis" {
         bail!("not a Vorbis identification header");
     }
 
-    let channels = remaining[11] as u16;
-    let sample_rate = u32::from_le_bytes(remaining[12..16].try_into().unwrap());
+    let channels = first_packet[11] as u16;
+    let sample_rate = u32::from_le_bytes(first_packet[12..16].try_into().unwrap());
 
     if sample_rate == 0 || channels == 0 {
         bail!("invalid Vorbis header: rate={sample_rate}, channels={channels}");
@@ -313,8 +333,33 @@ mod tests {
     fn invalid_vorbis_header_zero_rate_fails() {
         let mut page = ogg_vorbis_header_44100_2();
         // Identification header sample-rate bytes in this helper layout.
-        let sample_rate_offset = 27 + 1 + 6 + 4 + 1;
+        let sample_rate_offset = 28 + 1 + 6 + 4 + 1;
         page[sample_rate_offset..sample_rate_offset + 4].copy_from_slice(&0u32.to_le_bytes());
+        assert!(parse_vorbis_header(&page).is_err());
+    }
+
+    #[test]
+    fn ogg_page_data_truncated_fails() {
+        let mut page = ogg_vorbis_header_44100_2();
+        page.pop();
+        assert!(parse_vorbis_header(&page).is_err());
+    }
+
+    #[test]
+    fn first_packet_short_even_if_next_packet_has_data_fails() {
+        let mut page = Vec::new();
+        page.extend_from_slice(b"OggS");
+        page.push(0);
+        page.push(0x02);
+        page.extend_from_slice(&0u64.to_le_bytes());
+        page.extend_from_slice(&1u32.to_le_bytes());
+        page.extend_from_slice(&0u32.to_le_bytes());
+        page.extend_from_slice(&0u32.to_le_bytes());
+        page.push(2); // two lacing segments
+        page.push(8); // first packet is too short
+        page.push(16); // second packet bytes
+        page.extend_from_slice(&[1, b'v', b'o', b'r', b'b', b'i', b's', 0]); // 8-byte packet
+        page.extend_from_slice(&[0u8; 16]); // second packet data
         assert!(parse_vorbis_header(&page).is_err());
     }
 
@@ -335,7 +380,9 @@ mod tests {
     fn decode_invalid_frame_returns_false() {
         let mut dec = make_test_decoder();
         let mut data = vec![0xFF, 0x00, 0xAA, 0x55];
+        let original = data.clone();
         assert!(!dec.decode(&mut data).unwrap());
+        assert_eq!(data, original);
     }
 
     #[test]

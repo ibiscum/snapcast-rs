@@ -29,9 +29,22 @@ fn parse_streaminfo(payload: &[u8]) -> Result<(SampleFormat, AudioCodecParameter
     if &payload[0..4] != b"fLaC" {
         bail!("not a FLAC header (missing fLaC magic)");
     }
+    let block_header = &payload[4..8];
+    let block_type = block_header[0] & 0x7F;
+    if block_type != 0 {
+        bail!("first FLAC metadata block is not STREAMINFO");
+    }
+    let streaminfo_len =
+        u32::from_be_bytes([0, block_header[1], block_header[2], block_header[3]]) as usize;
+    if streaminfo_len != 34 {
+        bail!("invalid FLAC STREAMINFO length: expected 34, got {streaminfo_len}");
+    }
+    if payload.len() < 8 + streaminfo_len {
+        bail!("FLAC STREAMINFO block truncated");
+    }
 
     // STREAMINFO starts at offset 8 (after 4-byte magic + 4-byte block header)
-    let si = &payload[8..];
+    let si = &payload[8..8 + streaminfo_len];
 
     // Bytes 10-13 of STREAMINFO (offsets 10..14 from si start):
     // 20 bits sample rate | 3 bits (channels-1) | 5 bits (bps-1) | 36 bits total samples
@@ -42,6 +55,9 @@ fn parse_streaminfo(payload: &[u8]) -> Result<(SampleFormat, AudioCodecParameter
     let sample_rate = (b10 << 12) | (b11 << 4) | (b12 >> 4);
     let channels = ((b12 >> 1) & 0x07) + 1;
     let bits_per_sample = (((b12 & 0x01) << 4) | (si[13] as u32 >> 4)) + 1;
+    if sample_rate == 0 {
+        bail!("invalid FLAC STREAMINFO: sample rate must be nonzero");
+    }
 
     let sf = SampleFormat::new(sample_rate, bits_per_sample as u16, channels as u16);
 
@@ -223,6 +239,32 @@ mod tests {
     }
 
     #[test]
+    fn parse_streaminfo_rejects_non_streaminfo_first_block() {
+        let mut h = flac_header_44100_16_2();
+        h[4] = 0x81; // last-block flag + block type 1 (padding), not STREAMINFO.
+        let err = parse_streaminfo(&h).unwrap_err();
+        assert!(err.to_string().contains("not STREAMINFO"));
+    }
+
+    #[test]
+    fn parse_streaminfo_rejects_wrong_streaminfo_length() {
+        let mut h = flac_header_44100_16_2();
+        h[5..8].copy_from_slice(&[0x00, 0x00, 0x21]); // length 33
+        let err = parse_streaminfo(&h).unwrap_err();
+        assert!(err.to_string().contains("STREAMINFO length"));
+    }
+
+    #[test]
+    fn parse_streaminfo_rejects_zero_sample_rate() {
+        let mut h = flac_header_44100_16_2();
+        h[18] = 0; // byte10 in STREAMINFO (offset 8+10)
+        h[19] = 0; // byte11 in STREAMINFO
+        h[20] &= 0x0F; // clear high nibble contributing remaining sample rate bits
+        let err = parse_streaminfo(&h).unwrap_err();
+        assert!(err.to_string().contains("sample rate must be nonzero"));
+    }
+
+    #[test]
     fn create_decoder_from_header() {
         let header = CodecHeader {
             codec: "flac".into(),
@@ -263,7 +305,9 @@ mod tests {
         };
         let mut dec = create(&header).unwrap();
         let mut data = vec![0u8; 8];
+        let original = data.clone();
         assert!(!dec.decode(&mut data).unwrap());
+        assert_eq!(data, original);
     }
 
     #[test]

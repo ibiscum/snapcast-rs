@@ -60,8 +60,17 @@ fn parse_riff_header(payload: &[u8]) -> Result<SampleFormat> {
         let chunk_id = &payload[pos..pos + 4];
         let chunk_size = u32::from_le_bytes(payload[pos + 4..pos + 8].try_into().unwrap()) as usize;
         pos += 8;
+        let chunk_end = pos
+            .checked_add(chunk_size)
+            .ok_or_else(|| anyhow::anyhow!("RIFF chunk size overflow"))?;
+        if chunk_end > payload.len() {
+            bail!("RIFF chunk is truncated");
+        }
 
         if chunk_id == b"fmt " {
+            if chunk_size < 16 {
+                bail!("fmt chunk too small");
+            }
             if pos + 16 > payload.len() {
                 bail!("fmt chunk too small");
             }
@@ -71,16 +80,26 @@ fn parse_riff_header(payload: &[u8]) -> Result<SampleFormat> {
             // byte_rate: u32 at +8 (skip)
             // block_align: u16 at +12 (skip)
             bits_per_sample = u16::from_le_bytes(payload[pos + 14..pos + 16].try_into().unwrap());
-            pos += chunk_size;
         } else if chunk_id == b"data" {
             break;
-        } else {
-            pos += chunk_size;
+        }
+        pos = chunk_end;
+        if chunk_size % 2 == 1 {
+            if pos >= payload.len() {
+                bail!("RIFF chunk padding byte is missing");
+            }
+            pos += 1;
         }
     }
 
     if sample_rate == 0 {
         bail!("sample format not found in RIFF header");
+    }
+    if num_channels == 0 {
+        bail!("invalid RIFF header: channels must be nonzero");
+    }
+    if bits_per_sample == 0 {
+        bail!("invalid RIFF header: bits-per-sample must be nonzero");
     }
 
     Ok(SampleFormat::new(
@@ -249,6 +268,59 @@ mod tests {
     }
 
     #[test]
+    fn fmt_chunk_declared_smaller_than_minimum_fails() {
+        let mut h = Vec::new();
+        h.extend_from_slice(b"RIFF");
+        h.extend_from_slice(&0u32.to_le_bytes());
+        h.extend_from_slice(b"WAVE");
+        h.extend_from_slice(b"fmt ");
+        h.extend_from_slice(&12u32.to_le_bytes()); // less than required PCM fmt minimum
+        h.extend_from_slice(&[0u8; 12]);
+        h.extend_from_slice(b"data");
+        h.extend_from_slice(&0u32.to_le_bytes());
+        h.extend_from_slice(&[0u8; 8]);
+
+        let header = CodecHeader {
+            codec: "pcm".into(),
+            payload: h,
+        };
+        let mut dec = PcmDecoder::new();
+        assert!(dec.set_header(&header).is_err());
+    }
+
+    #[test]
+    fn odd_sized_chunk_with_padding_is_parsed_correctly() {
+        let mut h = Vec::new();
+        h.extend_from_slice(b"RIFF");
+        h.extend_from_slice(&0u32.to_le_bytes());
+        h.extend_from_slice(b"WAVE");
+        h.extend_from_slice(b"JUNK");
+        h.extend_from_slice(&1u32.to_le_bytes()); // odd-sized chunk
+        h.push(0xAA); // payload
+        h.push(0x00); // required RIFF padding byte
+        h.extend_from_slice(b"fmt ");
+        h.extend_from_slice(&16u32.to_le_bytes());
+        h.extend_from_slice(&1u16.to_le_bytes());
+        h.extend_from_slice(&2u16.to_le_bytes());
+        h.extend_from_slice(&48000u32.to_le_bytes());
+        h.extend_from_slice(&192000u32.to_le_bytes());
+        h.extend_from_slice(&4u16.to_le_bytes());
+        h.extend_from_slice(&16u16.to_le_bytes());
+        h.extend_from_slice(b"data");
+        h.extend_from_slice(&0u32.to_le_bytes());
+
+        let header = CodecHeader {
+            codec: "pcm".into(),
+            payload: h,
+        };
+        let mut dec = PcmDecoder::new();
+        let sf = dec.set_header(&header).unwrap();
+        assert_eq!(sf.rate(), 48000);
+        assert_eq!(sf.bits(), 16);
+        assert_eq!(sf.channels(), 2);
+    }
+
+    #[test]
     fn oversized_unknown_chunk_size_fails_without_panic() {
         let mut h = Vec::new();
         h.extend_from_slice(b"RIFF");
@@ -267,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_channels_and_bits_are_currently_accepted() {
+    fn zero_channels_or_bits_fail() {
         let mut h = Vec::new();
         h.extend_from_slice(b"RIFF");
         h.extend_from_slice(&0u32.to_le_bytes());
@@ -288,9 +360,6 @@ mod tests {
             payload: h,
         };
         let mut dec = PcmDecoder::new();
-        let sf = dec.set_header(&header).unwrap();
-        assert_eq!(sf.rate(), 48000);
-        assert_eq!(sf.bits(), 0);
-        assert_eq!(sf.channels(), 0);
+        assert!(dec.set_header(&header).is_err());
     }
 }

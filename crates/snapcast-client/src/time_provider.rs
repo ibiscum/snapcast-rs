@@ -47,14 +47,28 @@ impl TimeProvider {
     /// Set the time diff directly in milliseconds, truncated to whole microseconds.
     /// Non-finite or out-of-range values are ignored without refreshing the estimate.
     pub fn set_diff_ms(&mut self, ms: f64) {
-        let usec = ms * 1_000.0;
-        // The positive bound is exclusive: i64::MAX rounds to 2^63 in f64.
-        let min_usec = i64::MIN as f64;
-        if !(min_usec..-min_usec).contains(&usec) {
+        let Some(usec) = Self::ms_to_usec_i64(ms) else {
             tracing::warn!(ms, "ignoring invalid clock offset");
             return;
+        };
+        self.record_sample(usec, Instant::now());
+    }
+
+    fn ms_to_usec_i64(ms: f64) -> Option<i64> {
+        let usec = ms * 1_000.0;
+        if !usec.is_finite() {
+            return None;
         }
-        self.record_sample(usec as i64, Instant::now());
+
+        let truncated = usec.trunc();
+        // The positive bound is exclusive: i64::MAX rounds to 2^63 in f64.
+        let min_usec = i64::MIN as f64;
+        let max_usec_exclusive = -min_usec;
+        if truncated < min_usec || truncated >= max_usec_exclusive {
+            return None;
+        }
+
+        Some(truncated as i64)
     }
 
     fn record_sample(&mut self, usec: i64, now: Instant) {
@@ -196,6 +210,14 @@ mod tests {
             assert_eq!(tp.last_sync, Some(last));
             assert_eq!(tp.diff_buffer.len(), 1);
         }
+    }
+
+    #[test]
+    fn set_diff_ms_accepts_i64_min_boundary() {
+        let mut tp = TimeProvider::new();
+        let ms = (i64::MIN as f64) / 1_000.0;
+        tp.set_diff_ms(ms);
+        assert_eq!(tp.diff_to_server_usec(), i64::MIN);
     }
 
     #[test]
