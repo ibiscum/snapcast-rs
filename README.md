@@ -1,3 +1,6 @@
+> Please note: this is a personal, opinionated fork tailored to my own setup.  
+> The upstream project is located at: https://github.com/metaneutrons/snapcast-rs
+
 # snapcast-rs
 
 [![CI](https://github.com/metaneutrons/snapcast-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/metaneutrons/snapcast-rs/actions/workflows/ci.yml)
@@ -11,13 +14,13 @@
 
 > **🚨 Breaking changes in 0.17.0 (library embedders).** The `snapcast-server` library now opens **no port** and reads/writes **no files**: `SnapServer::run()` is replaced by `serve(listener)`, and `ServerConfig.state_file` is replaced by `initial_state` plus a new `ServerEvent::StateChanged` event. `snapcast_proto::ProtoError` is now `#[non_exhaustive]`. The `snapserver-rs` binary is unaffected for end users. **See [Migrating to 0.17.0](#migrating-to-0170) for copy-paste mitigations.**
 
-A Rust reimplementation of [Snapcast](https://github.com/snapcast/snapcast), the excellent multiroom audio system created by [Johannes Pohl (badaix)](https://github.com/badaix). Snapcast synchronizes audio playback across multiple devices with sub-millisecond precision — turning any collection of speakers into a perfectly synced whole-home audio system.
+A Rust reimplementation of [Snapcast](https://github.com/ibiscum/snapcast/tree/develop), the excellent multiroom audio system created by [Johannes Pohl (badaix)](https://github.com/badaix). Snapcast synchronizes audio playback across multiple devices with sub-millisecond precision — turning any collection of speakers into a perfectly synced whole-home audio system.
 
 This project exists primarily to serve as a native Rust dependency for [SnapDog](https://github.com/SnapDogRocks/snapdog), a multiroom audio appliance. Rather than shelling out to C++ binaries or bridging through FFI, SnapDog embeds the Snapcast protocol directly as a library — receiving audio, encoding it, distributing it to clients, and controlling playback, all within a single Rust process.
 
 To make this possible, snapcast-rs separates the protocol engine from the application shell. The **library crates** (`snapcast-client`, `snapcast-server`) implement the Snapcast binary protocol, audio encoding/decoding, and time synchronization — but own no audio devices, open no HTTP ports, and read no config files. They communicate exclusively through typed Rust channels, making them straightforward to embed in any application.
 
-The **binary crates** (`snapclient-rs`, `snapserver-rs`) are thin wrappers around these libraries. They add the things a standalone application needs: reading audio from pipes and processes, serving the JSON-RPC control API over HTTP and TCP, hosting the Snapweb UI, and outputting audio through platform-native backends via cpal. They are intended as standalone replacements for TCP-based Snapcast audio workflows; WebSocket audio streaming is not implemented yet.
+The **binary crates** (`snapclient-rs`, `snapserver-rs`) are thin wrappers around these libraries. They add the things a standalone application needs: reading audio from pipes and processes, serving the JSON-RPC control API over HTTP and TCP, hosting the Snapweb UI, and outputting audio through platform-native backends via cpal. They are intended as standalone replacements for Snapcast audio workflows across TCP and feature-gated WebSocket transports (`ws://`, `wss://`), with interoperability hardening still in progress.
 
 The result is a Snapcast implementation that works as a TCP-audio replacement for common Snapcast deployments and as an embeddable building block for Rust applications that need synchronized multiroom audio.
 
@@ -42,7 +45,7 @@ For full interoperability with C++ clients, use `--codec flac` or `--codec pcm` 
 
 ## Install
 
-The library crates are published on [crates.io](https://crates.io) (requires Rust **1.94.1+**):
+The library crates are published on [crates.io](https://crates.io) (requires Rust **1.100.1+**):
 
 ```bash
 cargo add snapcast-client   # embeddable client engine

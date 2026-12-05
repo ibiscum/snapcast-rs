@@ -44,8 +44,22 @@ impl CodecHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
+
     use crate::DEFAULT_MAX_PAYLOAD_SIZE;
     use crate::message::base::ProtoError;
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("intentional test write failure"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn round_trip_flac() {
@@ -178,5 +192,34 @@ mod tests {
             CodecHeader::read_from(&mut cursor),
             Err(ProtoError::PayloadTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn write_to_propagates_io_error() {
+        let msg = CodecHeader {
+            codec: "pcm".into(),
+            payload: vec![1, 2, 3],
+        };
+        let mut writer = FailingWriter;
+        assert!(matches!(msg.write_to(&mut writer), Err(ProtoError::Io(_))));
+    }
+
+    #[test]
+    fn read_from_max_codec_length_then_truncated_body_is_io_error() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&DEFAULT_MAX_PAYLOAD_SIZE.to_le_bytes());
+        let mut cursor = std::io::Cursor::new(buf);
+        assert!(matches!(CodecHeader::read_from(&mut cursor), Err(ProtoError::Io(_))));
+    }
+
+    #[test]
+    fn read_from_max_payload_length_then_truncated_body_is_io_error() {
+        // valid codec "pcm", then max payload length with missing payload bytes.
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&3u32.to_le_bytes());
+        buf.extend_from_slice(b"pcm");
+        buf.extend_from_slice(&DEFAULT_MAX_PAYLOAD_SIZE.to_le_bytes());
+        let mut cursor = std::io::Cursor::new(buf);
+        assert!(matches!(CodecHeader::read_from(&mut cursor), Err(ProtoError::Io(_))));
     }
 }

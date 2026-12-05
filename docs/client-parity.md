@@ -1,7 +1,7 @@
 # Snapcast client parity matrix
 
-Reference: upstream C++ [`snapclient` in Snapcast v0.35.0][upstream], pinned to
-[`f123734`][commit]. The Rust columns describe this repository, not a particular
+Reference: upstream C++ [`snapclient` in `ibiscum/snapcast` `develop` branch][upstream].
+The Rust columns describe this repository, not a particular
 published crate release. This is a source-based capability comparison, not a
 certification of wire compatibility or audio behavior on every platform.
 
@@ -33,8 +33,8 @@ supported; **Out of scope** means the application owns the feature.
 | Capability | Upstream `snapclient` | `snapcast-client` | `snapclient-rs` |
 | --- | --- | --- | --- |
 | Server address, host ID, instance | URL, host ID and instance options; legacy host/port flags | Host, port, host ID and instance in `ClientConfig` | Positional URL, `--hostID`, `--instance`; no legacy `--host` or `--port` |
-| mDNS / DNS-SD | Build-dependent service discovery; supports service identifiers in URLs | Out of scope; embedding application supplies the address | Partial: `mdns` (default) discovers a server when URL is omitted; without it, omission defaults to `localhost:1704`. Explicit service identifiers do not trigger discovery |
-| Native output backends and device selection | Platform/build-dependent players, including ALSA, PulseAudio, PipeWire, CoreAudio, WASAPI, SDL2, and file output; supports player options and device selection | Out of scope | Partial: default CPAL output only. `--list` enumerates CPAL devices on Linux; macOS displays a default-output entry. Non-default `--soundcard`, other playback backends, and backend parameters are rejected |
+| mDNS / DNS-SD | Build-dependent service discovery; supports service identifiers in URLs | Out of scope; embedding application supplies the address | Partial: with `mdns` enabled, omitted URL defaults to `_snapcast._tcp` and service identifiers in URL hosts (e.g. `_snapcast._tcp`, `_snapcast-https._tcp`) are resolved; without `mdns`, URL is required |
+| Native output backends and device selection | Platform/build-dependent players, including ALSA, PulseAudio, PipeWire, CoreAudio, WASAPI, SDL2, and file output; supports player options and device selection | Out of scope | Partial: CPAL-backed output. `--list` enumerates CPAL devices on Linux; macOS displays a default-output entry. `--soundcard` supports `default`, CPAL index, or CPAL device name; non-CPAL backends and backend parameters are still rejected |
 | Sample-format override / resampling | Exposes `--sampleformat` on applicable builds | Optional `resampler` API; does not negotiate device formats itself | Partial: optional `resampler` adapts to a supported `f32` device rate at the same channel count. No manual `--sampleformat` or channel conversion |
 | Mixer backends | Software, none, and build-dependent hardware and script mixers | Out of scope for local gain and hardware control | Partial: software, none, and Linux ALSA hardware (falls back to software if initialization fails); script mode warns and uses software |
 | Daemon and service integration | Unix daemon mode with priority, user/group and PID-file handling | Out of scope | Partial: Unix daemon mode and priority, but no user/group switch. Linux systemd readiness indicates clock sync; playback status is reported separately |
@@ -55,9 +55,9 @@ The table below is a strict option-by-option comparison against upstream
 
 | Upstream option | `snapclient-rs` option | Status | Exact gap |
 | --- | --- | --- | --- |
-| positional `url` | positional `URL` | Partial | Both support URL input, but default-resolution behavior differs with feature flags. |
-| `-h`, `--host` (deprecated) | not available | Gap | Legacy host override is not implemented; `-h` is help in Clap. |
-| `-p`, `--port` (deprecated) | not available | Gap | Legacy port override is not implemented. |
+| positional `url` | positional `URL` | Match | Same explicit URI surface (`<scheme>://<host>[:port]`) and same omitted-URL behavior split: with `mdns` enabled, default to `tcp://_snapcast._tcp`; without `mdns`, require an explicit URL. |
+| `-h`, `--host` (deprecated) | `--host` (deprecated) | Partial | Long form is supported for compatibility; short `-h` remains Clap help. |
+| `-p`, `--port` (deprecated) | `--port` (deprecated) | Partial | Long form is supported for compatibility; short `-p` is not implemented. |
 | `-i`, `--instance` | `-i`, `--instance` | Match | Same high-level purpose. |
 | `--hostID` | `--hostID` | Match | Same high-level purpose. |
 | `--cert` | `--cert` | Partial | Accepted only for `wss://`; rejected for `tcp://` and `ws://`. |
@@ -65,7 +65,7 @@ The table below is a strict option-by-option comparison against upstream
 | `--key-password` | `--key-password` | Partial | Parsed for `wss://`, but encrypted private keys are currently unsupported. |
 | `--server-cert[=<path>]` | `--server-cert[=<path>]` | Partial | Accepted only for `wss://`; rejected for `tcp://` and `ws://`. |
 | `-l`, `--list` | `-l`, `--list` | Partial | Upstream lists backend-specific devices; Rust lists CPAL-facing devices only. |
-| `-s`, `--soundcard` | `-s`, `--soundcard` | Gap | Rust currently accepts only `default`. |
+| `-s`, `--soundcard` | `-s`, `--soundcard` | Match | Same selector semantics (`default`, index, or device name) for the active CPAL playback backend; broader backend parity is tracked under `--player`. |
 | `--latency` | `--latency` | Match | Same high-level purpose. |
 | `--sampleformat` | `--sampleformat` | Gap | Rust rejects manual sample-format override. |
 | `--player` | `--player` | Gap | Upstream supports multiple backends/options; Rust allows only `cpal` without params. |
@@ -95,17 +95,20 @@ Status values: **Planned** → **In progress** → **Merged** → **Released**.
 | M2 | Promote `ws://` from experimental to supported playback transport | `snapcast-client` (+ `snapclient-rs` wiring) | `ws://` accepted through connection selection, handshake/audio/reconnect/stop covered by automated tests against a compatible server | Merged |
 | M3 | Promote `wss://` with certificate handling parity | `snapcast-client` (+ `snapclient-rs` wiring) | `wss://` session path validated with server verification and client-cert options; regression coverage for success and failure modes | In progress |
 | M4 | Optional library-side audio-processing parity improvements | `snapcast-client` | Any added conversion/mixing behavior is feature-gated, documented, and regression-tested without requiring device backends | Planned |
+| M5 | Improve CLI playback device-selection parity (`--soundcard`) | `snapclient-rs` | `--soundcard` accepts default device, CPAL index, and CPAL device name with clear out-of-range diagnostics and regression tests | Merged |
 
 ### Progress log
 
 | Date (UTC) | Change | Milestone | Evidence |
 | --- | --- | --- | --- |
-| 2026-11-22 | Added this matrix and parity baseline against Snapcast v0.35.0 (`f123734`) | M1–M4 baseline | This document, linked from [README](../README.md) |
+| 2026-11-22 | Added this matrix and parity baseline against `ibiscum/snapcast` `develop` branch | M1–M4 baseline | This document, linked from [README](../README.md) |
 | 2026-11-22 | Agreed next execution order: `null` codec first, then `ws://`, then `wss://` | M1 → M2 → M3 | User direction in this session |
 | 2026-11-22 | Implemented `null` decoder wiring and added controller regression coverage for `CodecHeader { codec: "null" }` | M1 | [null decoder](../crates/snapcast-client/src/decoder/null.rs), [controller test](../crates/snapcast-client/src/controller.rs) |
 | 2026-11-22 | Enabled `ws://`/`wss://` scheme selection in client connection path and CLI URL parsing | M2 + M3 | [connection selection](../crates/snapcast-client/src/connection/mod.rs), [CLI parsing](../crates/snapclient-rs/src/cli.rs) |
 | 2026-11-22 | Added WSS TLS option wiring for custom CA and client cert/key, with regressions for invalid combinations and encrypted keys | M3 | [WSS transport](../crates/snapcast-client/src/connection/wss.rs), [CLI validation](../crates/snapclient-rs/src/cli.rs) |
 | 2026-11-22 | Added ws run-loop regressions for handshake/time-sync, wirechunk audio delivery, and reconnect backoff stop behavior | M2 | [ws run tests](../crates/snapcast-client/src/lib.rs), [ws transport tests](../crates/snapcast-client/src/connection/ws.rs) |
+| 2026-11-23 | Added `--soundcard` CPAL selection by default/index/name and regression coverage for selector parsing and out-of-range error shape | M5 | [CLI mapping](../crates/snapclient-rs/src/cli.rs), [CPAL selection + tests](../crates/snapclient-rs/src/player/mod.rs), [CLI reference](./cli-reference.md) |
+| 2026-12-05 | Added upstream-compatible deprecated `--host`/`--port` handling and URL-precedence regressions | CLI parity | [CLI parsing + tests](../crates/snapclient-rs/src/cli.rs), [CLI reference](./cli-reference.md) |
 
 ### Tracking rules
 
@@ -132,12 +135,11 @@ Status values: **Planned** → **In progress** → **Merged** → **Released**.
   exercises shutdown while the handshake is pending. These tests are not
   evidence of WebSocket playback or physical audio-device parity.
 
-[upstream]: https://github.com/snapcast/snapcast/tree/f12373479243e93a97237592d6a3703539ec41d5/client
-[commit]: https://github.com/snapcast/snapcast/commit/f12373479243e93a97237592d6a3703539ec41d5
-[upstream-cli]: https://github.com/snapcast/snapcast/blob/f12373479243e93a97237592d6a3703539ec41d5/client/snapclient.cpp
-[upstream-transport]: https://github.com/snapcast/snapcast/blob/f12373479243e93a97237592d6a3703539ec41d5/client/client_connection.cpp
-[upstream-controller]: https://github.com/snapcast/snapcast/blob/f12373479243e93a97237592d6a3703539ec41d5/client/controller.cpp
-[upstream-build]: https://github.com/snapcast/snapcast/blob/f12373479243e93a97237592d6a3703539ec41d5/client/CMakeLists.txt
+[upstream]: https://github.com/ibiscum/snapcast/tree/develop/client
+[upstream-cli]: https://github.com/ibiscum/snapcast/blob/develop/client/snapclient.cpp
+[upstream-transport]: https://github.com/ibiscum/snapcast/blob/develop/client/client_connection.cpp
+[upstream-controller]: https://github.com/ibiscum/snapcast/blob/develop/client/controller.cpp
+[upstream-build]: https://github.com/ibiscum/snapcast/blob/develop/client/CMakeLists.txt
 [library]: ../crates/snapcast-client
 [cli]: ../crates/snapclient-rs
 [library-features]: ../crates/snapcast-client/Cargo.toml

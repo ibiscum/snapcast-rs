@@ -42,6 +42,7 @@ impl ClientInfo {
 mod tests {
     use super::*;
     use crate::message::base::ProtoError;
+    use crate::DEFAULT_MAX_PAYLOAD_SIZE;
 
     #[test]
     fn round_trip() {
@@ -57,7 +58,7 @@ mod tests {
     }
 
     #[test]
-    fn deserialize_cpp_json() {
+    fn deserialize_json_payload_fields() {
         let json = r#"{"volume":100,"muted":false}"#;
         let ci: ClientInfo = serde_json::from_str(json).unwrap();
         assert_eq!(ci.volume, 100);
@@ -95,6 +96,29 @@ mod tests {
         assert!(matches!(
             ClientInfo::read_from(&mut cursor),
             Err(ProtoError::Json(_))
+        ));
+    }
+
+    #[test]
+    fn read_from_oversized_json_payload_is_payload_too_large() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(DEFAULT_MAX_PAYLOAD_SIZE + 1).to_le_bytes());
+        let mut cursor = std::io::Cursor::new(buf);
+        assert!(matches!(
+            ClientInfo::read_from(&mut cursor),
+            Err(ProtoError::PayloadTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn read_from_invalid_utf8_json_payload_is_utf8_error() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&[0xFF, 0xFF]);
+        let mut cursor = std::io::Cursor::new(buf);
+        assert!(matches!(
+            ClientInfo::read_from(&mut cursor),
+            Err(ProtoError::Utf8(_))
         ));
     }
 

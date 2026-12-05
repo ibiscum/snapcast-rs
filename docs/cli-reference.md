@@ -23,6 +23,8 @@ snapclient-rs [OPTIONS] [URL]
 - `URL` (optional)
   - Format: `tcp://<host>[:<port>]`, `ws://<host>[:<port>]`, or `wss://<host>[:<port>]`
   - `ws://` requires the `websocket` feature, `wss://` requires `websocket` + `tls`.
+  - If an explicit port is invalid (`0`, negative, non-numeric, or out of range), it is ignored and the scheme default is used.
+  - URL path/query/fragment components are ignored for endpoint selection.
   - Examples:
     - `tcp://192.168.1.10:1704`
     - `ws://snapserver.local:1780`
@@ -30,10 +32,18 @@ snapclient-rs [OPTIONS] [URL]
     - `tcp://[::1]:1704`
     - `tcp://snapserver.local:1704`
   - If omitted:
-    - with mDNS feature: client tries discovery (`_snapcast._tcp`)
-    - without mDNS feature: defaults to `tcp://localhost:1704`
+    - with mDNS feature: defaults to service URI `tcp://_snapcast._tcp` and resolves it via mDNS
+    - without mDNS feature: startup fails unless an explicit URL is provided
 
 ### Options
+
+- `--host <HOST>` (deprecated)
+  - Legacy host override retained for upstream CLI compatibility.
+  - Prefer passing a positional URL (`tcp://<host>[:<port>]`).
+
+- `--port <PORT>` (deprecated)
+  - Legacy port override retained for upstream CLI compatibility.
+  - Only used with `tcp` transport, and primarily together with `--host`.
 
 - `-i, --instance <INSTANCE>`
   - Instance id for multiple client instances on one host.
@@ -54,7 +64,8 @@ snapclient-rs [OPTIONS] [URL]
   - On Linux, an enumeration error exits unsuccessfully; an empty list is not an error.
 
 - `-s, --soundcard <SOUNDCARD>`
-  - Only `default` is supported; playback uses the default CPAL output device.
+  - Output device selector: `default`, CPAL output-device index, or CPAL device name.
+  - Examples: `--soundcard default`, `--soundcard 2`, `--soundcard "USB DAC"`.
 
 - `--latency <LATENCY>`
   - Additional audio-device latency in milliseconds.

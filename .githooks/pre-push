@@ -14,6 +14,31 @@
 # fully verified in CI.
 set -e
 
+remote="${1:-}"
+remote_url="${2:-}"
+
+# Parse stdin updates (`<local ref> <local sha> <remote ref> <remote sha>`) so
+# the hook robustly handles all standard pre-push inputs.
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+    [ -z "${local_ref}${local_sha}${remote_ref}${remote_sha}" ] && continue
+    if [ -z "$local_ref" ] || [ -z "$local_sha" ] || [ -z "$remote_ref" ] || [ -z "$remote_sha" ]; then
+        echo "Blocked: malformed pre-push ref update input."
+        exit 1
+    fi
+done
+
+if [ "$remote" = "upstream" ]; then
+    echo "Blocked: pushing to upstream is forbidden."
+    exit 1
+fi
+
+case "$remote_url" in
+    *github.com/metaneutrons/snapcast-rs*|*github.com:metaneutrons/snapcast-rs*)
+        echo "Blocked: pushing to upstream URL is forbidden: $remote_url"
+        exit 1
+        ;;
+esac
+
 cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
 

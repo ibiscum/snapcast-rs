@@ -5,7 +5,7 @@ members = ["crates/snapcast-proto", "crates/snapcast-client", "crates/snapcast-s
 [workspace.package]
 version = "0.18.0"
 edition = "2024"
-rust-version = "1.94.1"
+rust-version = "1.100.1"
 license = "GPL-3.0-only"
 repository = "https://github.com/metaneutrons/snapcast-rs"
 authors = ["Fabian Schmieder"]
@@ -18,20 +18,19 @@ snapcast-server = { path = "crates/snapcast-server", version = "0.18.0" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
-socket2 = { version = "0.5", features = ["all"] }
+socket2 = { version = "0.6.5", features = ["all"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
-chacha20poly1305 = "0.10"
-hkdf = "0.12"
-sha2 = "0.10"
+chacha20poly1305 = "0.11.0"
+hkdf = "0.13.0"
+sha2 = "^0.11.1"
 
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tracing-appender = "0.2"
 
 # Error handling
 thiserror = "2"
@@ -44,7 +43,7 @@ clap = { version = "4", features = ["derive"] }
 byteorder = "1"
 
 # Auth
-base64 = "0.22"
+base64 = "0.23.1"
 
 # Hostname
 hostname = "0.4"
@@ -59,7 +58,7 @@ rustls-native-certs = "0.8"
 futures-util = "0.3"
 
 # Audio decoding
-symphonia = { version = "0.5", features = ["flac", "pcm", "ogg", "vorbis"] }
+symphonia = { version = "0.6.1", features = ["flac", "pcm", "ogg", "vorbis"] }
 audiopus = "0.2"
 
 # Audio resampling
@@ -67,17 +66,10 @@ audioadapter-buffers = "5.2"
 rubato = "5.1"
 
 # Audio backends
-coreaudio-rs = "0.14"
 alsa = "0.11"
-libpulse-binding = "2"
-libpulse-simple-binding = "2"
 
 # mDNS
 mdns-sd = "0.22"
-
-# Testing
-[workspace.dependencies.mockall]
-version = "0.13"
 
 [profile.release]
 lto = true

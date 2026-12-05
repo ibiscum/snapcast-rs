@@ -57,7 +57,7 @@ pub enum ProtoError {
 /// Base message header (26 bytes).
 ///
 /// Every Snapcast protocol message starts with this header, followed by
-/// `size` bytes of typed payload.
+/// `size` bytes of payload (typed or raw, depending on `msg_type`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseMessage {
     /// Type of the message payload.
@@ -119,7 +119,7 @@ impl BaseMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Read, Write};
 
     /// Test vector: a Hello message header as the C++ code would serialize it.
     ///
@@ -177,6 +177,13 @@ mod tests {
     }
 
     #[test]
+    fn read_from_consumes_exactly_header_size_bytes() {
+        let mut cursor = io::Cursor::new(&HELLO_HEADER_BYTES);
+        let _ = BaseMessage::read_from(&mut cursor).unwrap();
+        assert_eq!(cursor.position(), BaseMessage::HEADER_SIZE as u64);
+    }
+
+    #[test]
     fn header_size_is_26_bytes() {
         let msg = hello_header();
         let bytes = msg.to_bytes().unwrap();
@@ -184,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_type_returns_unknown_variant() {
+    fn unknown_or_custom_type_maps_by_feature() {
         let mut bad_bytes = HELLO_HEADER_BYTES;
         bad_bytes[0] = 0xFF;
         bad_bytes[1] = 0xFF;
@@ -197,12 +204,62 @@ mod tests {
     }
 
     #[test]
+    fn type_boundary_8_and_9_map_as_expected_from_header() {
+        let mut bytes_type_8 = HELLO_HEADER_BYTES;
+        bytes_type_8[0] = 0x08;
+        bytes_type_8[1] = 0x00;
+        let mut c8 = io::Cursor::new(&bytes_type_8);
+        let msg8 = BaseMessage::read_from(&mut c8).unwrap();
+        assert_eq!(msg8.msg_type, MessageType::Error);
+
+        let mut bytes_type_9 = HELLO_HEADER_BYTES;
+        bytes_type_9[0] = 0x09;
+        bytes_type_9[1] = 0x00;
+        let mut c9 = io::Cursor::new(&bytes_type_9);
+        let msg9 = BaseMessage::read_from(&mut c9).unwrap();
+        #[cfg(not(feature = "custom-protocol"))]
+        assert_eq!(msg9.msg_type, MessageType::Unknown(9));
+        #[cfg(feature = "custom-protocol")]
+        assert_eq!(msg9.msg_type, MessageType::Custom(9));
+    }
+
+    #[test]
+    fn type_0_and_6_map_as_expected_from_header() {
+        let mut bytes_type_0 = HELLO_HEADER_BYTES;
+        bytes_type_0[0] = 0x00;
+        bytes_type_0[1] = 0x00;
+        let mut c0 = io::Cursor::new(&bytes_type_0);
+        let msg0 = BaseMessage::read_from(&mut c0).unwrap();
+        assert_eq!(msg0.msg_type, MessageType::Base);
+
+        let mut bytes_type_6 = HELLO_HEADER_BYTES;
+        bytes_type_6[0] = 0x06;
+        bytes_type_6[1] = 0x00;
+        let mut c6 = io::Cursor::new(&bytes_type_6);
+        let msg6 = BaseMessage::read_from(&mut c6).unwrap();
+        assert_eq!(msg6.msg_type, MessageType::StreamTags);
+    }
+
+    #[test]
     fn read_from_truncated_header_returns_io_error() {
         for n in 0..BaseMessage::HEADER_SIZE {
             let mut cursor = io::Cursor::new(&HELLO_HEADER_BYTES[..n]);
             let err = BaseMessage::read_from(&mut cursor).unwrap_err();
             assert!(matches!(err, ProtoError::Io(_)), "n={n}, err={err:?}");
         }
+    }
+
+    #[test]
+    fn read_from_does_not_consume_payload_bytes() {
+        let mut with_payload = Vec::from(HELLO_HEADER_BYTES);
+        with_payload.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+        let mut cursor = io::Cursor::new(&with_payload);
+        let _ = BaseMessage::read_from(&mut cursor).unwrap();
+        assert_eq!(cursor.position(), BaseMessage::HEADER_SIZE as u64);
+
+        let mut next = [0u8; 1];
+        cursor.read_exact(&mut next).unwrap();
+        assert_eq!(next[0], 0xAA);
     }
 
     struct FailingWriter;
@@ -258,5 +315,27 @@ mod tests {
         let mut cursor = io::Cursor::new(&bytes);
         let decoded = BaseMessage::read_from(&mut cursor).unwrap();
         assert_eq!(decoded.msg_type, msg.msg_type);
+    }
+
+    #[test]
+    fn round_trip_preserves_extreme_header_scalars() {
+        let original = BaseMessage {
+            msg_type: MessageType::Error,
+            id: u16::MAX,
+            refers_to: 0,
+            sent: Timeval {
+                sec: i32::MAX,
+                usec: i32::MIN,
+            },
+            received: Timeval {
+                sec: i32::MIN,
+                usec: i32::MAX,
+            },
+            size: u32::MAX,
+        };
+        let bytes = original.to_bytes().unwrap();
+        let mut cursor = io::Cursor::new(&bytes);
+        let decoded = BaseMessage::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, original);
     }
 }
