@@ -298,11 +298,12 @@ mod tests {
     use super::*;
     use snapcast_proto::MessageType;
     use snapcast_proto::message::base::BaseMessage;
-    use snapcast_proto::message::codec_header::CodecHeader;
     use snapcast_proto::message::factory::{self, MessagePayload};
     use snapcast_proto::message::server_settings::ServerSettings;
     use snapcast_proto::message::time::Time;
+    #[cfg(feature = "websocket")]
     use snapcast_proto::message::wire_chunk::WireChunk;
+    #[cfg(feature = "websocket")]
     use snapcast_proto::types::Timeval;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -380,28 +381,35 @@ mod tests {
         assert!(cfg.encryption_psk.is_none());
     }
 
-    #[tokio::test]
-    async fn command_sender_is_cloneable_and_sends_to_internal_queue() {
-        let (mut client, _events, _audio) = SnapClient::new(ClientConfig::default());
-        let tx1 = client.command_sender();
-        let tx2 = tx1.clone();
-        tx1.send(ClientCommand::Stop).await.unwrap();
-        tx2.send(ClientCommand::SetVolume {
-            volume: 42,
-            muted: true,
-        })
-        .await
-        .unwrap();
+    #[test]
+    fn command_sender_is_cloneable_and_sends_to_internal_queue() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
 
-        let mut rx = client.command_rx.take().unwrap();
-        assert!(matches!(rx.recv().await, Some(ClientCommand::Stop)));
-        assert!(matches!(
-            rx.recv().await,
-            Some(ClientCommand::SetVolume {
+        rt.block_on(async {
+            let (mut client, _events, _audio) = SnapClient::new(ClientConfig::default());
+            let tx1 = client.command_sender();
+            let tx2 = tx1.clone();
+            tx1.send(ClientCommand::Stop).await.unwrap();
+            tx2.send(ClientCommand::SetVolume {
                 volume: 42,
-                muted: true
+                muted: true,
             })
-        ));
+            .await
+            .unwrap();
+
+            let mut rx = client.command_rx.take().unwrap();
+            assert!(matches!(rx.recv().await, Some(ClientCommand::Stop)));
+            assert!(matches!(
+                rx.recv().await,
+                Some(ClientCommand::SetVolume {
+                    volume: 42,
+                    muted: true
+                })
+            ));
+        });
     }
 
     #[test]

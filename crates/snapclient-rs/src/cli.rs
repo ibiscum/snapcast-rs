@@ -23,6 +23,14 @@ pub struct Cli {
     /// Snapserver URL: `<scheme>://<host>[:<port>]` where scheme is tcp|ws|wss
     pub url: Option<String>,
 
+    /// Deprecated: server hostname or IP (prefer positional URL)
+    #[arg(long, hide = true)]
+    pub host: Option<String>,
+
+    /// Deprecated: server port (prefer positional URL)
+    #[arg(long, hide = true)]
+    pub port: Option<u16>,
+
     /// Instance id when running multiple instances on the same host
     #[arg(short, long, default_value_t = 1)]
     pub instance: u32,
@@ -98,6 +106,9 @@ pub struct Cli {
 impl Cli {
     /// Parse CLI args and build a [`ClientSettings`].
     pub fn into_settings(self) -> Result<ClientSettings> {
+        let legacy_host = self.host.clone();
+        let legacy_port = self.port;
+
         anyhow::ensure!(
             matches!(self.player.as_str(), "" | "cpal"),
             "--player only supports cpal without parameters for playback"
@@ -115,6 +126,36 @@ impl Cli {
         let mut server = match self.url.as_deref() {
             Some(url) => parse_url(url)?,
             None => {
+                if legacy_host.is_some() || legacy_port.is_some() {
+                    let mut server = ServerSettings {
+                        scheme: snapcast_proto::SCHEME_TCP.to_string(),
+                        host: String::new(),
+                        port: snapcast_proto::DEFAULT_STREAM_PORT,
+                        ..ServerSettings::default()
+                    };
+                    server.host = match legacy_host {
+                        Some(host) => {
+                            anyhow::ensure!(!host.trim().is_empty(), "--host must not be empty");
+                            host
+                        }
+                        None => {
+                            #[cfg(feature = "mdns")]
+                            {
+                                "_snapcast._tcp".to_string()
+                            }
+                            #[cfg(not(feature = "mdns"))]
+                            {
+                                bail!(
+                                    "Snapserver host not configured; pass --host or URL like tcp://host:1704"
+                                );
+                            }
+                        }
+                    };
+                    if let Some(port) = legacy_port {
+                        server.port = port;
+                    }
+                    server
+                } else {
                 #[cfg(feature = "mdns")]
                 {
                     default_server_settings()
@@ -122,6 +163,7 @@ impl Cli {
                 #[cfg(not(feature = "mdns"))]
                 {
                     bail!("Snapserver URL not configured and mDNS is not enabled; pass URL like tcp://host:1704");
+                }
                 }
             }
         };
@@ -234,8 +276,14 @@ fn parse_url(url: &str) -> Result<ServerSettings> {
         _ => bail!("unsupported scheme: {scheme} (expected tcp, ws, or wss)"),
     };
 
+    // Keep only URI authority and ignore path/query/fragment.
+    let authority = rest
+        .split(['/', '?', '#'])
+        .next()
+        .expect("split always returns at least one segment");
+
     // Extract optional user:password@
-    let rest = if let Some((userinfo, host_part)) = rest.rsplit_once('@') {
+    let rest = if let Some((userinfo, host_part)) = authority.rsplit_once('@') {
         let (user, password) = userinfo
             .split_once(':')
             .context("invalid credentials, expected user:password@host")?;
@@ -245,7 +293,7 @@ fn parse_url(url: &str) -> Result<ServerSettings> {
         });
         host_part
     } else {
-        rest
+        authority
     };
 
     let (host, port) = parse_host_port(rest, default_port)?;
@@ -282,7 +330,7 @@ fn parse_host_port(input: &str, default_port: u16) -> Result<(String, u16)> {
             let port_str = tail
                 .strip_prefix(':')
                 .with_context(|| format!("invalid IPv6 host suffix: {tail}"))?;
-            parse_port(port_str)?
+            parse_port_or_default(port_str, default_port)?
         };
         return Ok((host.to_string(), port));
     }
@@ -292,7 +340,7 @@ fn parse_host_port(input: &str, default_port: u16) -> Result<(String, u16)> {
             .rsplit_once(':')
             .expect("counted exactly one ':' before splitting");
         anyhow::ensure!(!host.is_empty(), "missing host");
-        return Ok((host.to_string(), parse_port(port_str)?));
+        return Ok((host.to_string(), parse_port_or_default(port_str, default_port)?));
     }
 
     // No colons — plain hostname or IPv4
@@ -311,9 +359,21 @@ fn parse_host_port(input: &str, default_port: u16) -> Result<(String, u16)> {
 
 fn parse_port(port_str: &str) -> Result<u16> {
     anyhow::ensure!(!port_str.is_empty(), "missing port");
-    port_str
+    let port: u16 = port_str
         .parse()
-        .with_context(|| format!("invalid port: {port_str}"))
+        .with_context(|| format!("invalid port: {port_str}"))?;
+    anyhow::ensure!(port != 0, "invalid port: {port_str}");
+    Ok(port)
+}
+
+fn parse_port_or_default(port_str: &str, default_port: u16) -> Result<u16> {
+    if port_str.is_empty() {
+        anyhow::bail!("missing port");
+    }
+    match parse_port(port_str) {
+        Ok(port) => Ok(port),
+        Err(_) => Ok(default_port),
+    }
 }
 
 fn base64_encode_credentials(user: &str, password: &str) -> String {
@@ -393,6 +453,58 @@ mod tests {
         assert_eq!(s.scheme, "tcp");
         assert_eq!(s.host, "snapserver.local");
         assert_eq!(s.port, 1704);
+    }
+
+    #[test]
+    fn deprecated_host_port_options_map_to_tcp_server_settings() {
+        let cli = Cli::parse_from([
+            "snapclient-rs",
+            "--host",
+            "legacy-host.local",
+            "--port",
+            "1804",
+        ]);
+        let settings = cli.into_settings().unwrap();
+        assert_eq!(settings.server.scheme, "tcp");
+        assert_eq!(settings.server.host, "legacy-host.local");
+        assert_eq!(settings.server.port, 1804);
+    }
+
+    #[test]
+    fn explicit_url_takes_precedence_over_deprecated_host_port() {
+        let cli = Cli::parse_from([
+            "snapclient-rs",
+            "--host",
+            "legacy-host.local",
+            "--port",
+            "1804",
+            "tcp://primary-host.local:1704",
+        ]);
+        let settings = cli.into_settings().unwrap();
+        assert_eq!(settings.server.scheme, "tcp");
+        assert_eq!(settings.server.host, "primary-host.local");
+        assert_eq!(settings.server.port, 1704);
+    }
+
+    #[test]
+    fn parse_url_ignores_invalid_ports_like_upstream_stream_uri_tests() {
+        for url in [
+            "tcp://localhost:-1/path",
+            "tcp://localhost:abc/path",
+            "tcp://localhost:70000/path",
+            "tcp://localhost:0/path",
+        ] {
+            let settings = parse_url(url).unwrap();
+            assert_eq!(settings.host, "localhost");
+            assert_eq!(settings.port, 1704);
+        }
+    }
+
+    #[test]
+    fn parse_url_accepts_max_valid_port_like_upstream_stream_uri_tests() {
+        let settings = parse_url("tcp://localhost:65535/path").unwrap();
+        assert_eq!(settings.host, "localhost");
+        assert_eq!(settings.port, 65535);
     }
 
     #[test]

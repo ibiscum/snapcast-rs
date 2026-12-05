@@ -17,7 +17,7 @@
 //! Every message consists of a [`BaseMessage`] header followed by a typed payload.
 //! All multi-byte integers are little-endian.
 //!
-//! See the [protocol documentation](https://github.com/snapcast/snapcast/blob/master/doc/binary_protocol.md)
+//! See the [protocol documentation](https://github.com/ibiscum/snapcast/blob/develop/doc/binary_protocol.md)
 //! for the full specification.
 
 pub mod f32lz4;

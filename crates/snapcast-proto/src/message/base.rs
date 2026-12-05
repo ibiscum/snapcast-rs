@@ -57,7 +57,7 @@ pub enum ProtoError {
 /// Base message header (26 bytes).
 ///
 /// Every Snapcast protocol message starts with this header, followed by
-/// `size` bytes of typed payload.
+/// `size` bytes of payload (typed or raw, depending on `msg_type`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseMessage {
     /// Type of the message payload.
@@ -119,7 +119,7 @@ impl BaseMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Read, Write};
 
     /// Test vector: a Hello message header as the C++ code would serialize it.
     ///
@@ -191,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_type_returns_unknown_variant() {
+    fn unknown_or_custom_type_maps_by_feature() {
         let mut bad_bytes = HELLO_HEADER_BYTES;
         bad_bytes[0] = 0xFF;
         bad_bytes[1] = 0xFF;
@@ -224,12 +224,42 @@ mod tests {
     }
 
     #[test]
+    fn type_0_and_6_map_as_expected_from_header() {
+        let mut bytes_type_0 = HELLO_HEADER_BYTES;
+        bytes_type_0[0] = 0x00;
+        bytes_type_0[1] = 0x00;
+        let mut c0 = io::Cursor::new(&bytes_type_0);
+        let msg0 = BaseMessage::read_from(&mut c0).unwrap();
+        assert_eq!(msg0.msg_type, MessageType::Base);
+
+        let mut bytes_type_6 = HELLO_HEADER_BYTES;
+        bytes_type_6[0] = 0x06;
+        bytes_type_6[1] = 0x00;
+        let mut c6 = io::Cursor::new(&bytes_type_6);
+        let msg6 = BaseMessage::read_from(&mut c6).unwrap();
+        assert_eq!(msg6.msg_type, MessageType::StreamTags);
+    }
+
+    #[test]
     fn read_from_truncated_header_returns_io_error() {
         for n in 0..BaseMessage::HEADER_SIZE {
             let mut cursor = io::Cursor::new(&HELLO_HEADER_BYTES[..n]);
             let err = BaseMessage::read_from(&mut cursor).unwrap_err();
             assert!(matches!(err, ProtoError::Io(_)), "n={n}, err={err:?}");
         }
+    }
+
+    #[test]
+    fn read_from_does_not_consume_payload_bytes() {
+        let mut with_payload = Vec::from(HELLO_HEADER_BYTES);
+        with_payload.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+        let mut cursor = io::Cursor::new(&with_payload);
+        let _ = BaseMessage::read_from(&mut cursor).unwrap();
+        assert_eq!(cursor.position(), BaseMessage::HEADER_SIZE as u64);
+
+        let mut next = [0u8; 1];
+        cursor.read_exact(&mut next).unwrap();
+        assert_eq!(next[0], 0xAA);
     }
 
     struct FailingWriter;

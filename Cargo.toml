@@ -5,7 +5,7 @@ members = ["crates/snapcast-proto", "crates/snapcast-client", "crates/snapcast-s
 [workspace.package]
 version = "0.18.0"
 edition = "2024"
-rust-version = "1.94.1"
+rust-version = "1.100.1"
 license = "GPL-3.0-only"
 repository = "https://github.com/metaneutrons/snapcast-rs"
 authors = ["Fabian Schmieder"]
@@ -31,7 +31,6 @@ sha2 = "^0.11.1"
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tracing-appender = "0.2"
 
 # Error handling
 thiserror = "2"
@@ -67,17 +66,10 @@ audioadapter-buffers = "5.2"
 rubato = "5.1"
 
 # Audio backends
-coreaudio-rs = "0.14"
 alsa = "0.11"
-libpulse-binding = "2"
-libpulse-simple-binding = "2"
 
 # mDNS
 mdns-sd = "0.22"
-
-# Testing
-[workspace.dependencies.mockall]
-version = "0.13"
 
 [profile.release]
 lto = true

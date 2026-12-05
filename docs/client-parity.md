@@ -1,7 +1,7 @@
 # Snapcast client parity matrix
 
-Reference: upstream C++ [`snapclient` in Snapcast v0.35.0][upstream], pinned to
-[`f123734`][commit]. The Rust columns describe this repository, not a particular
+Reference: upstream C++ [`snapclient` in `ibiscum/snapcast` `develop` branch][upstream].
+The Rust columns describe this repository, not a particular
 published crate release. This is a source-based capability comparison, not a
 certification of wire compatibility or audio behavior on every platform.
 
@@ -56,8 +56,8 @@ The table below is a strict option-by-option comparison against upstream
 | Upstream option | `snapclient-rs` option | Status | Exact gap |
 | --- | --- | --- | --- |
 | positional `url` | positional `URL` | Match | Same explicit URI surface (`<scheme>://<host>[:port]`) and same omitted-URL behavior split: with `mdns` enabled, default to `tcp://_snapcast._tcp`; without `mdns`, require an explicit URL. |
-| `-h`, `--host` (deprecated) | not available | Gap | Legacy host override is not implemented; `-h` is help in Clap. |
-| `-p`, `--port` (deprecated) | not available | Gap | Legacy port override is not implemented. |
+| `-h`, `--host` (deprecated) | `--host` (deprecated) | Partial | Long form is supported for compatibility; short `-h` remains Clap help. |
+| `-p`, `--port` (deprecated) | `--port` (deprecated) | Partial | Long form is supported for compatibility; short `-p` is not implemented. |
 | `-i`, `--instance` | `-i`, `--instance` | Match | Same high-level purpose. |
 | `--hostID` | `--hostID` | Match | Same high-level purpose. |
 | `--cert` | `--cert` | Partial | Accepted only for `wss://`; rejected for `tcp://` and `ws://`. |
@@ -101,13 +101,14 @@ Status values: **Planned** → **In progress** → **Merged** → **Released**.
 
 | Date (UTC) | Change | Milestone | Evidence |
 | --- | --- | --- | --- |
-| 2026-11-22 | Added this matrix and parity baseline against Snapcast v0.35.0 (`f123734`) | M1–M4 baseline | This document, linked from [README](../README.md) |
+| 2026-11-22 | Added this matrix and parity baseline against `ibiscum/snapcast` `develop` branch | M1–M4 baseline | This document, linked from [README](../README.md) |
 | 2026-11-22 | Agreed next execution order: `null` codec first, then `ws://`, then `wss://` | M1 → M2 → M3 | User direction in this session |
 | 2026-11-22 | Implemented `null` decoder wiring and added controller regression coverage for `CodecHeader { codec: "null" }` | M1 | [null decoder](../crates/snapcast-client/src/decoder/null.rs), [controller test](../crates/snapcast-client/src/controller.rs) |
 | 2026-11-22 | Enabled `ws://`/`wss://` scheme selection in client connection path and CLI URL parsing | M2 + M3 | [connection selection](../crates/snapcast-client/src/connection/mod.rs), [CLI parsing](../crates/snapclient-rs/src/cli.rs) |
 | 2026-11-22 | Added WSS TLS option wiring for custom CA and client cert/key, with regressions for invalid combinations and encrypted keys | M3 | [WSS transport](../crates/snapcast-client/src/connection/wss.rs), [CLI validation](../crates/snapclient-rs/src/cli.rs) |
 | 2026-11-22 | Added ws run-loop regressions for handshake/time-sync, wirechunk audio delivery, and reconnect backoff stop behavior | M2 | [ws run tests](../crates/snapcast-client/src/lib.rs), [ws transport tests](../crates/snapcast-client/src/connection/ws.rs) |
 | 2026-11-23 | Added `--soundcard` CPAL selection by default/index/name and regression coverage for selector parsing and out-of-range error shape | M5 | [CLI mapping](../crates/snapclient-rs/src/cli.rs), [CPAL selection + tests](../crates/snapclient-rs/src/player/mod.rs), [CLI reference](./cli-reference.md) |
+| 2026-12-05 | Added upstream-compatible deprecated `--host`/`--port` handling and URL-precedence regressions | CLI parity | [CLI parsing + tests](../crates/snapclient-rs/src/cli.rs), [CLI reference](./cli-reference.md) |
 
 ### Tracking rules
 
@@ -134,12 +135,11 @@ Status values: **Planned** → **In progress** → **Merged** → **Released**.
   exercises shutdown while the handshake is pending. These tests are not
   evidence of WebSocket playback or physical audio-device parity.
 
-[upstream]: https://github.com/snapcast/snapcast/tree/f12373479243e93a97237592d6a3703539ec41d5/client
-[commit]: https://github.com/snapcast/snapcast/commit/f12373479243e93a97237592d6a3703539ec41d5
-[upstream-cli]: https://github.com/snapcast/snapcast/blob/f12373479243e93a97237592d6a3703539ec41d5/client/snapclient.cpp
-[upstream-transport]: https://github.com/snapcast/snapcast/blob/f12373479243e93a97237592d6a3703539ec41d5/client/client_connection.cpp
-[upstream-controller]: https://github.com/snapcast/snapcast/blob/f12373479243e93a97237592d6a3703539ec41d5/client/controller.cpp
-[upstream-build]: https://github.com/snapcast/snapcast/blob/f12373479243e93a97237592d6a3703539ec41d5/client/CMakeLists.txt
+[upstream]: https://github.com/ibiscum/snapcast/tree/develop/client
+[upstream-cli]: https://github.com/ibiscum/snapcast/blob/develop/client/snapclient.cpp
+[upstream-transport]: https://github.com/ibiscum/snapcast/blob/develop/client/client_connection.cpp
+[upstream-controller]: https://github.com/ibiscum/snapcast/blob/develop/client/controller.cpp
+[upstream-build]: https://github.com/ibiscum/snapcast/blob/develop/client/CMakeLists.txt
 [library]: ../crates/snapcast-client
 [cli]: ../crates/snapclient-rs
 [library-features]: ../crates/snapcast-client/Cargo.toml
