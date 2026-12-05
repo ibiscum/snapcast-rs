@@ -182,6 +182,12 @@ mod tests {
         h
     }
 
+    fn random_bytes(len: usize) -> Vec<u8> {
+        let mut bytes = vec![0u8; len];
+        getrandom::fill(&mut bytes).expect("OS RNG unavailable");
+        bytes
+    }
+
     fn plain_decoder() -> F32Lz4Decoder {
         #[cfg(feature = "encryption")]
         let decoder = create(None);
@@ -193,7 +199,8 @@ mod tests {
     fn encrypted_header_payload(rate: u32) -> Vec<u8> {
         let mut header = valid_header_payload(rate, 2, 32);
         header.extend_from_slice(F32LZ4_ENC_MARKER);
-        header.resize(F32LZ4_ENC_HEADER_LEN, 7);
+        header.extend_from_slice(&random_bytes(snapcast_proto::f32lz4::F32LZ4_SALT_LEN));
+        debug_assert_eq!(header.len(), F32LZ4_ENC_HEADER_LEN);
         header
     }
 
@@ -224,7 +231,7 @@ mod tests {
         let mut dec = create(None);
         #[cfg(not(feature = "encryption"))]
         let mut dec = create();
-        let header = mk_header(vec![0u8; F32LZ4_HEADER_LEN - 1]);
+        let header = mk_header(random_bytes(F32LZ4_HEADER_LEN - 1));
         assert!(dec.set_header(&header).is_err());
     }
 

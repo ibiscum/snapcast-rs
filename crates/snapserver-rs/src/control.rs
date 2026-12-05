@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
@@ -45,6 +45,10 @@ fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
         "id": id,
         "error": {"code": code, "message": message}
     })
+}
+
+fn parse_jsonrpc_request(input: &str) -> Result<Value, serde_json::Error> {
+    serde_json::from_str::<Map<String, Value>>(input).map(Value::Object)
 }
 
 async fn forward_registered_method(
@@ -107,7 +111,7 @@ pub(crate) async fn run_tcp(cfg: ControlConfig) -> Result<()> {
                         let Ok(Some(line)) = line else { break };
                         if line.trim().is_empty() { continue; }
 
-                        let Ok(request) = serde_json::from_str::<Value>(&line) else {
+                        let Ok(request) = parse_jsonrpc_request(&line) else {
                             let err = serde_json::json!({
                                 "jsonrpc": "2.0", "id": null,
                                 "error": {"code": -32700, "message": "Parse error"}
@@ -220,6 +224,13 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parse_jsonrpc_request_requires_object_payload() {
+        assert!(parse_jsonrpc_request(r#"{"jsonrpc":"2.0","method":"Server.GetStatus"}"#).is_ok());
+        assert!(parse_jsonrpc_request("[]").is_err());
+        assert!(parse_jsonrpc_request("null").is_err());
+    }
 
     /// A single value is serialised and terminated with exactly one newline.
     #[tokio::test]

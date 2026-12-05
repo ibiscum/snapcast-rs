@@ -55,7 +55,7 @@ impl F32Lz4Encoder {
     /// Enable encryption with a pre-shared key. Appends salt to the codec header.
     #[cfg(feature = "encryption")]
     pub fn with_encryption(mut self, psk: &str) -> Self {
-        let mut salt = [0u8; F32LZ4_SALT_LEN];
+        let mut salt: [u8; F32LZ4_SALT_LEN] = Default::default();
         random_bytes(&mut salt);
         self.encryptor = Some(crate::crypto::ChunkEncryptor::new(psk, &salt));
         // Normalize header to a single encryption marker + salt segment.
