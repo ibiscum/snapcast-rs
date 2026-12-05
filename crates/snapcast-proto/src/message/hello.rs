@@ -196,8 +196,46 @@ mod tests {
     }
 
     #[test]
+    fn read_from_does_not_consume_trailing_bytes() {
+        let hello = sample_hello();
+        let mut buf = Vec::new();
+        hello.write_to(&mut buf).unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+
+        let mut cursor = std::io::Cursor::new(&buf);
+        let decoded = Hello::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, hello);
+        assert_eq!(cursor.position(), hello.wire_size() as u64);
+
+        let mut trailing = [0u8; 1];
+        use std::io::Read;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing[0], 0xAA);
+    }
+
+    #[test]
+    fn write_to_oversized_json_payload_is_payload_too_large() {
+        let mut hello = sample_hello();
+        hello.client_name = "x".repeat(DEFAULT_MAX_PAYLOAD_SIZE as usize + 1);
+        let mut buf = Vec::new();
+        assert!(matches!(
+            hello.write_to(&mut buf),
+            Err(ProtoError::PayloadTooLarge { .. })
+        ));
+    }
+
+    #[test]
     fn serde_missing_required_field_fails() {
         let json = r#"{"HostName":"myhost","Version":"0.32.0","ClientName":"Snapclient","OS":"Linux","Arch":"x86_64","Instance":1,"ID":"aa:bb","SnapStreamProtocolVersion":2}"#;
         assert!(serde_json::from_str::<Hello>(json).is_err());
+    }
+
+    #[test]
+    fn serde_unknown_field_is_ignored() {
+        let json = r#"{"MAC":"aa:bb:cc:dd:ee:ff","HostName":"myhost","Version":"0.32.0","ClientName":"Snapclient","OS":"Linux","Arch":"x86_64","Instance":1,"ID":"aa:bb","SnapStreamProtocolVersion":2,"Extra":"ignored"}"#;
+        let hello: Hello = serde_json::from_str(json).unwrap();
+        assert_eq!(hello.mac, "aa:bb:cc:dd:ee:ff");
+        assert_eq!(hello.host_name, "myhost");
+        assert_eq!(hello.snap_stream_protocol_version, 2);
     }
 }

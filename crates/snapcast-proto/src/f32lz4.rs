@@ -19,7 +19,10 @@ pub const F32LZ4_MAGIC: &[u8; 4] = b"F32L";
 /// Length of the base `f32lz4` codec header in bytes.
 ///
 /// Layout: `MAGIC(4) + sample_rate: u32(4) + channels: u16(2) + bits: u16(2)`.
-pub const F32LZ4_HEADER_LEN: usize = 12;
+pub const F32LZ4_HEADER_LEN: usize = F32LZ4_MAGIC.len()
+    + std::mem::size_of::<u32>()
+    + std::mem::size_of::<u16>()
+    + std::mem::size_of::<u16>();
 
 /// Marker placed after the base header to signal an encrypted stream.
 ///
@@ -92,7 +95,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[cfg(feature = "encryption")]
-    fn random_salt() -> [u8; F32LZ4_SALT_LEN] {
+    fn unique_salt_for_test() -> [u8; F32LZ4_SALT_LEN] {
         static SALT_COUNTER: AtomicU64 = AtomicU64::new(0);
         let counter = SALT_COUNTER.fetch_add(1, Ordering::Relaxed);
         let lo = counter.to_le_bytes();
@@ -127,8 +130,8 @@ mod tests {
     #[cfg(feature = "encryption")]
     #[test]
     fn derived_key_is_deterministic_and_salt_sensitive() {
-        let salt_a = random_salt();
-        let salt_b = random_salt();
+        let salt_a = unique_salt_for_test();
+        let salt_b = unique_salt_for_test();
         let key1 = derive_encryption_key(b"my-psk", &salt_a);
         let key2 = derive_encryption_key(b"my-psk", &salt_a);
         let key3 = derive_encryption_key(b"my-psk", &salt_b);
@@ -154,5 +157,16 @@ mod tests {
         let (nonce, ct) = split_encrypted_chunk(&frame).expect("valid minimum chunk");
         assert_eq!(nonce, [7u8; CRYPTO_NONCE_LEN]);
         assert_eq!(ct.len(), CRYPTO_TAG_LEN);
+    }
+
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn split_encrypted_chunk_preserves_ciphertext_tail() {
+        let mut frame = vec![0u8; CRYPTO_NONCE_LEN];
+        frame.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        frame.extend_from_slice(&[0xAA; CRYPTO_TAG_LEN]);
+
+        let (_nonce, ct) = split_encrypted_chunk(&frame).expect("valid chunk");
+        assert_eq!(ct, &frame[CRYPTO_NONCE_LEN..]);
     }
 }

@@ -1,4 +1,4 @@
-//! Wire format helpers for length-prefixed strings and byte arrays.
+//! Wire format helpers for length-prefixed strings, byte arrays, and JSON payloads.
 
 use std::io::{Read, Write};
 
@@ -127,6 +127,11 @@ mod tests {
         flag: bool,
     }
 
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct JsonFixtureWithText {
+        text: String,
+    }
+
     #[test]
     fn round_trip_string() {
         let mut buf = Vec::new();
@@ -249,6 +254,27 @@ mod tests {
     }
 
     #[test]
+    fn read_json_does_not_consume_trailing_bytes() {
+        let payload = JsonFixture {
+            value: 42,
+            flag: true,
+        };
+        let mut buf = Vec::new();
+        write_json(&mut buf, &payload).unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+
+        let mut cursor = std::io::Cursor::new(&buf);
+        let decoded: JsonFixture = read_json(&mut cursor).unwrap();
+        assert_eq!(decoded, payload);
+        assert_eq!(cursor.position(), json_wire_size(&payload) as u64);
+
+        let mut trailing = [0u8; 1];
+        use std::io::Read;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing[0], 0xAA);
+    }
+
+    #[test]
     fn json_wire_size_matches_serialized_length() {
         let payload = JsonFixture {
             value: 7,
@@ -300,6 +326,31 @@ mod tests {
         assert!(matches!(
             write_bytes(&mut writer, &[1, 2, 3]),
             Err(ProtoError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn write_json_propagates_io_error() {
+        let payload = JsonFixture {
+            value: 1,
+            flag: false,
+        };
+        let mut writer = FailingWriter;
+        assert!(matches!(
+            write_json(&mut writer, &payload),
+            Err(ProtoError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn write_json_oversized_is_rejected() {
+        let oversized = JsonFixtureWithText {
+            text: "x".repeat(DEFAULT_MAX_PAYLOAD_SIZE as usize + 1),
+        };
+        let mut buf = Vec::new();
+        assert!(matches!(
+            write_json(&mut buf, &oversized),
+            Err(ProtoError::PayloadTooLarge { .. })
         ));
     }
 }

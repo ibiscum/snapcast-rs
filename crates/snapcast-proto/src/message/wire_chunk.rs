@@ -18,9 +18,9 @@ pub struct WireChunk {
 }
 
 impl WireChunk {
-    /// Wire size: timestamp (8) + u32 len + payload.
+    /// Wire size: timestamp + u32 len + payload.
     pub fn wire_size(&self) -> u32 {
-        8 + wire::bytes_wire_size(&self.payload)
+        (std::mem::size_of::<i32>() * 2) as u32 + wire::bytes_wire_size(&self.payload)
     }
 
     /// Deserialize a wire chunk from a reader.
@@ -162,6 +162,45 @@ mod tests {
             msg.write_to(&mut buf),
             Err(ProtoError::PayloadTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn read_from_max_payload_len_then_truncated_body_is_io_error() {
+        let mut buf = Vec::new();
+        // full timestamp
+        buf.extend_from_slice(&0i32.to_le_bytes());
+        buf.extend_from_slice(&0i32.to_le_bytes());
+        // max accepted payload length but no payload bytes follow
+        buf.extend_from_slice(&DEFAULT_MAX_PAYLOAD_SIZE.to_le_bytes());
+        let mut cursor = std::io::Cursor::new(buf);
+        assert!(matches!(
+            WireChunk::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn read_from_does_not_consume_trailing_bytes() {
+        let msg = WireChunk {
+            timestamp: Timeval {
+                sec: 1000,
+                usec: 500_000,
+            },
+            payload: vec![0xAA, 0xBB, 0xCC],
+        };
+        let mut buf = Vec::new();
+        msg.write_to(&mut buf).unwrap();
+        buf.extend_from_slice(&[0x11, 0x22]);
+
+        let mut cursor = std::io::Cursor::new(&buf);
+        let decoded = WireChunk::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, msg);
+        assert_eq!(cursor.position(), msg.wire_size() as u64);
+
+        let mut trailing = [0u8; 1];
+        use std::io::Read;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing[0], 0x11);
     }
 
     #[test]

@@ -50,7 +50,23 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
+    use std::io::{Read, Write};
+
     use crate::DEFAULT_MAX_PAYLOAD_SIZE;
+    use crate::message::base::ProtoError;
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("intentional test write failure"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn round_trip() {
@@ -191,5 +207,62 @@ mod tests {
             Error::read_from(&mut cursor),
             Err(ProtoError::PayloadTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn write_to_propagates_io_error() {
+        let msg = Error {
+            code: 1,
+            error: "err".into(),
+            message: "msg".into(),
+        };
+        let mut writer = FailingWriter;
+        assert!(matches!(msg.write_to(&mut writer), Err(ProtoError::Io(_))));
+    }
+
+    #[test]
+    fn write_to_oversized_strings_return_payload_too_large() {
+        let oversized_error = Error {
+            code: 1,
+            error: "x".repeat(DEFAULT_MAX_PAYLOAD_SIZE as usize + 1),
+            message: String::new(),
+        };
+        let mut buf = Vec::new();
+        assert!(matches!(
+            oversized_error.write_to(&mut buf),
+            Err(ProtoError::PayloadTooLarge { .. })
+        ));
+
+        let oversized_message = Error {
+            code: 1,
+            error: "ok".into(),
+            message: "x".repeat(DEFAULT_MAX_PAYLOAD_SIZE as usize + 1),
+        };
+        let mut buf = Vec::new();
+        assert!(matches!(
+            oversized_message.write_to(&mut buf),
+            Err(ProtoError::PayloadTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn read_from_does_not_consume_trailing_bytes() {
+        let msg = Error {
+            code: 7,
+            error: "oops".into(),
+            message: "details".into(),
+        };
+        let mut buf = Vec::new();
+        msg.write_to(&mut buf).unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+
+        let mut cursor = std::io::Cursor::new(&buf);
+        let decoded = Error::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, msg);
+        assert_eq!(cursor.position(), msg.wire_size() as u64);
+
+        let mut trailing = [0u8; 1];
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing[0], 0xAA);
     }
 }

@@ -38,6 +38,25 @@
 * **snapcast-client:** add a lock-free SPSC resampler bridge for variable-sized input/output buffering around fixed-size rubato blocks, with regressions for ordering and capacity validation
 * **snapcast-client:** make stream silence helpers consistently zero the entire output buffer on underrun, and add regressions for larger-than-requested output slices
 * **snapcast-client:** harden `TimeProvider::set_diff_ms` conversion by centralizing finite/range checks before truncation, and add boundary regression coverage for the inclusive `i64::MIN` microsecond limit
+* **snapcast-proto:** clarify `BaseMessage` header-size and payload-length semantics by deriving the 26-byte constant from field widths, documenting deferred payload-size validation, and adding endianness/size-preservation regression tests
+* **snapcast-proto:** make `ClientInfo` wire-field casing explicit (`camelCase`) and add regressions for field-name stability plus trailing-byte read boundaries
+* **snapcast-proto:** harden `CodecHeader` boundary coverage with regressions for oversized outbound codec/payload fields and trailing-byte read boundaries
+* **snapcast-proto:** harden `Error` message boundary coverage with regressions for oversized outbound strings, trailing-byte read boundaries, and writer I/O error propagation
+* **snapcast-proto:** align `factory` docs with passthrough behavior for `Base`/`Unknown` message payloads and add regressions covering strict/non-strict raw-payload handling consistency
+* **snapcast-proto:** harden `Hello` message coverage with regressions for trailing-byte read boundaries, outbound oversized JSON payload rejection, and unknown-field deserialize compatibility
+* **snapcast-proto:** align `MessageType` docs with actual raw-passthrough behavior for `Base`/`Unknown` decoding and add regression coverage for explicitly constructed `Unknown` reserved IDs
+* **snapcast-proto:** harden `ServerSettings` message coverage with regressions for trailing-byte read boundaries and writer I/O error propagation
+* **snapcast-proto:** tighten `Time` payload consistency by deriving fixed wire size from field widths and adding regressions for trailing-byte read boundaries and size invariants
+* **snapcast-proto:** harden `WireChunk` boundary coverage with regressions for max-length truncated payload reads and trailing-byte read boundaries; derive timestamp wire-size portion from field widths
+* **snapcast-proto:** align `wire` helper docs with JSON support and add regressions for JSON trailing-byte boundaries, writer I/O propagation, and oversized outbound JSON rejection
+* **snapcast-proto:** tighten `f32lz4` consistency by deriving base header length from field widths, clarifying deterministic test-salt naming, and adding ciphertext-tail split regression coverage
+* **snapcast-proto:** align `SampleFormat` docs with actual range-validation behavior, clarify canonical display form for unspecified fields, and add boundary/canonicalization regressions
+* **snapcast-proto:** make `StreamStatus` serde forward-compatible by mapping unknown status strings to `Unknown` instead of failing deserialize, with regression coverage for enum and `Stream` payload round-trips
+* **snapcast-proto:** harden monotonic time conversion by promoting `clock_gettime` seconds/nanoseconds to `i64` before microsecond math and adding a regression for 32-bit-overflow-safe conversion
+* **snapcast-proto:** strengthen `Timeval` edge coverage with regressions for exact i32-second boundary conversions, truncated-read error kind (`UnexpectedEof`), and trailing-byte read boundaries
+* **snapcast-proto:** extend `prop_messages` round-trip coverage to include `MessageType::Base` raw-passthrough framing (matching factory behavior for Base/StreamTags raw payloads)
+* **snapcast-proto:** extend `prop_messages` unknown-type coverage to exercise the `MessageType::from_u16` mapping path (`9..=u16::MAX`) in default-feature builds, ensuring raw passthrough remains stable
+* **snapcast-proto:** extend `prop_sample_format` coverage to enforce wildcard-input display canonicalization (`*` → decimal `0`) and canonical-string round-trip stability
 
 ## [0.18.0](https://github.com/metaneutrons/snapcast-rs/compare/v0.17.2...v0.18.0) (2026-09-12)
 

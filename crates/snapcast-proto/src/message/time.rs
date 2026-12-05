@@ -22,7 +22,7 @@ pub struct Time {
 
 impl Time {
     /// Payload size in bytes.
-    pub const SIZE: u32 = 8;
+    pub const SIZE: u32 = (std::mem::size_of::<i32>() * 2) as u32;
 
     /// Create a new Time message with zero latency.
     pub fn new() -> Self {
@@ -152,5 +152,38 @@ mod tests {
         };
         let mut writer = FailingWriter;
         assert!(matches!(msg.write_to(&mut writer), Err(ProtoError::Io(_))));
+    }
+
+    #[test]
+    fn read_from_does_not_consume_trailing_bytes() {
+        let msg = Time {
+            latency: Timeval {
+                sec: 123,
+                usec: 456_789,
+            },
+        };
+        let mut buf = Vec::new();
+        msg.write_to(&mut buf).unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+
+        let mut cursor = std::io::Cursor::new(&buf);
+        let decoded = Time::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, msg);
+        assert_eq!(cursor.position(), Time::SIZE as u64);
+
+        let mut trailing = [0u8; 1];
+        use std::io::Read;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing[0], 0xAA);
+    }
+
+    #[test]
+    fn size_constant_matches_serialized_length() {
+        let msg = Time {
+            latency: Timeval { sec: -7, usec: 42 },
+        };
+        let mut buf = Vec::new();
+        msg.write_to(&mut buf).unwrap();
+        assert_eq!(buf.len(), Time::SIZE as usize);
     }
 }

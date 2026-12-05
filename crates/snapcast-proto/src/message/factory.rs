@@ -39,7 +39,12 @@ pub enum MessagePayload {
     ClientInfo(ClientInfo),
     /// Error payload.
     Error(Error),
-    /// Stream tags (type 6, deprecated). Raw bytes.
+    /// Raw payload bytes for stream tags and passthrough/unknown header types.
+    ///
+    /// This variant is used for:
+    /// - `MessageType::StreamTags` (type 6, deprecated),
+    /// - `MessageType::Base`,
+    /// - `MessageType::Unknown(_)` when `custom-protocol` is disabled.
     StreamTags(Vec<u8>),
     /// Custom raw payload (type 9+).
     #[cfg(feature = "custom-protocol")]
@@ -111,6 +116,8 @@ fn deserialize_impl(
 /// Serialize a typed message into a complete wire frame (BaseMessage header + payload).
 ///
 /// The `base` header's `size` field will be set to the payload size.
+/// This function does not enforce a mapping between `base.msg_type` and
+/// `payload` variant; callers decide whether to require that consistency.
 pub fn serialize(base: &mut BaseMessage, payload: &MessagePayload) -> Result<Vec<u8>, ProtoError> {
     let mut payload_buf = Vec::new();
     match payload {
@@ -291,6 +298,28 @@ mod tests {
     fn deserialize_strict_allows_full_raw_unknown_payload() {
         let payload = vec![0xAAu8, 0xBB, 0xCC];
         let base = make_base(MessageType::Unknown(0xDEAD), payload.len() as u32);
+        let msg = deserialize_strict(base, &payload).unwrap();
+        match msg.payload {
+            MessagePayload::StreamTags(data) => assert_eq!(data, payload),
+            _ => panic!("expected StreamTags"),
+        }
+    }
+
+    #[test]
+    fn deserialize_non_strict_allows_full_raw_unknown_payload() {
+        let payload = vec![0xAAu8, 0xBB, 0xCC];
+        let base = make_base(MessageType::Unknown(0xDEAD), payload.len() as u32);
+        let msg = deserialize(base, &payload).unwrap();
+        match msg.payload {
+            MessagePayload::StreamTags(data) => assert_eq!(data, payload),
+            _ => panic!("expected StreamTags"),
+        }
+    }
+
+    #[test]
+    fn deserialize_strict_allows_full_raw_base_payload() {
+        let payload = vec![9u8, 8, 7, 6];
+        let base = make_base(MessageType::Base, payload.len() as u32);
         let msg = deserialize_strict(base, &payload).unwrap();
         match msg.payload {
             MessagePayload::StreamTags(data) => assert_eq!(data, payload),

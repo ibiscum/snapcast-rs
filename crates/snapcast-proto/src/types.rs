@@ -222,9 +222,26 @@ mod tests {
     }
 
     #[test]
-    fn read_from_truncated_is_io_error() {
+    fn from_usec_accepts_i32_second_boundaries() {
+        let min_usec = i64::from(i32::MIN) * 1_000_000;
+        let max_usec = i64::from(i32::MAX) * 1_000_000 + 999_999;
+
+        let min_tv = Timeval::from_usec(min_usec);
+        assert_eq!(min_tv.sec, i32::MIN);
+        assert_eq!(min_tv.usec, 0);
+        assert_eq!(min_tv.to_usec(), min_usec);
+
+        let max_tv = Timeval::from_usec(max_usec);
+        assert_eq!(max_tv.sec, i32::MAX);
+        assert_eq!(max_tv.usec, 999_999);
+        assert_eq!(max_tv.to_usec(), max_usec);
+    }
+
+    #[test]
+    fn read_from_truncated_is_unexpected_eof() {
         let mut cursor = io::Cursor::new([0u8; 7]);
-        assert!(Timeval::read_from(&mut cursor).is_err());
+        let err = Timeval::read_from(&mut cursor).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]
@@ -265,5 +282,26 @@ mod tests {
     #[should_panic(expected = "Timeval seconds out of i32 range")]
     fn from_usec_panics_when_seconds_overflow_i32_min() {
         let _ = Timeval::from_usec(i64::MIN);
+    }
+
+    #[test]
+    fn read_from_does_not_consume_trailing_bytes() {
+        let tv = Timeval {
+            sec: 1,
+            usec: 500_000,
+        };
+        let mut buf = Vec::new();
+        tv.write_to(&mut buf).unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+
+        let mut cursor = io::Cursor::new(&buf);
+        let decoded = Timeval::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, tv);
+        assert_eq!(cursor.position(), 8);
+
+        let mut trailing = [0u8; 1];
+        use std::io::Read;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing[0], 0xAA);
     }
 }

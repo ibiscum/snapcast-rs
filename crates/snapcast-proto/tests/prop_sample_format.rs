@@ -135,6 +135,29 @@ proptest! {
         prop_assert_eq!(sf.channels(), if chan_wild { 0 } else { channels });
     }
 
+    /// Wildcard input is canonicalized on display: output uses decimal fields
+    /// (`0` for unspecified), never `*`, and still round-trips.
+    #[test]
+    fn wildcard_input_display_is_canonical_and_round_trips(
+        rate in any::<u32>(),
+        bits in any::<u16>(),
+        channels in any::<u16>(),
+        rate_wild in any::<bool>(),
+        bits_wild in any::<bool>(),
+        chan_wild in any::<bool>(),
+    ) {
+        let rate_tok = if rate_wild { "*".to_string() } else { rate.to_string() };
+        let bits_tok = if bits_wild { "*".to_string() } else { bits.to_string() };
+        let chan_tok = if chan_wild { "*".to_string() } else { channels.to_string() };
+        let input = format!("{rate_tok}:{bits_tok}:{chan_tok}");
+
+        let parsed = SampleFormat::from_str(&input).expect("wildcarded triplet must parse");
+        let canonical = parsed.to_string();
+        prop_assert!(!canonical.contains('*'));
+        let reparsed = SampleFormat::from_str(&canonical).expect("canonical display must parse");
+        prop_assert_eq!(reparsed, parsed);
+    }
+
     /// Explicit `0` literals are accepted and preserved as zeros (same
     /// "unspecified" sentinel semantics as `*` at higher layers).
     #[test]

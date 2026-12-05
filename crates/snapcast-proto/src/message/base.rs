@@ -76,9 +76,15 @@ pub struct BaseMessage {
 
 impl BaseMessage {
     /// Size of the serialized header in bytes.
-    pub const HEADER_SIZE: usize = 26;
+    pub const HEADER_SIZE: usize = std::mem::size_of::<u16>() * 3
+        + std::mem::size_of::<i32>() * 4
+        + std::mem::size_of::<u32>();
 
     /// Deserialize a base message header from a reader.
+    ///
+    /// This reads only the fixed-size header and does not validate `size`
+    /// against [`crate::DEFAULT_MAX_PAYLOAD_SIZE`]. Payload-size enforcement
+    /// happens in higher-level frame/payload helpers.
     pub fn read_from<R: Read>(r: &mut R) -> Result<Self, ProtoError> {
         let raw_type = r.read_u16::<LittleEndian>()?;
         let msg_type = MessageType::from_u16(raw_type);
@@ -337,5 +343,31 @@ mod tests {
         let mut cursor = io::Cursor::new(&bytes);
         let decoded = BaseMessage::read_from(&mut cursor).unwrap();
         assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn write_to_encodes_scalar_fields_little_endian() {
+        let msg = BaseMessage {
+            msg_type: MessageType::Unknown(0x1234),
+            id: 0xABCD,
+            refers_to: 0x00EF,
+            sent: Timeval { sec: 1, usec: 2 },
+            received: Timeval { sec: 3, usec: 4 },
+            size: 0x0102_0304,
+        };
+        let bytes = msg.to_bytes().unwrap();
+        assert_eq!(&bytes[0..2], &[0x34, 0x12]);
+        assert_eq!(&bytes[2..4], &[0xCD, 0xAB]);
+        assert_eq!(&bytes[4..6], &[0xEF, 0x00]);
+        assert_eq!(&bytes[22..26], &[0x04, 0x03, 0x02, 0x01]);
+    }
+
+    #[test]
+    fn read_from_preserves_declared_payload_size_without_validation() {
+        let mut bytes = HELLO_HEADER_BYTES;
+        bytes[22..26].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut cursor = io::Cursor::new(&bytes);
+        let msg = BaseMessage::read_from(&mut cursor).unwrap();
+        assert_eq!(msg.size, u32::MAX);
     }
 }

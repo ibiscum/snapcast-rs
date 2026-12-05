@@ -197,9 +197,9 @@ pub enum StreamStatus {
     Disabled,
     /// Status not recognized.
     ///
-    /// Note: serde enum deserialization remains strict; unknown wire strings
-    /// currently error unless custom deserialization is added. This variant is
-    /// primarily used by manual conversions such as [`From<&str>`].
+    /// Unknown wire strings deserialize to this variant for forward
+    /// compatibility.
+    #[serde(other)]
     Unknown,
 }
 
@@ -323,24 +323,30 @@ mod tests {
         }
 
         #[test]
-        fn serde_unknown_stream_status_is_error() {
-            let stream = r#"{
-                "id":"s1",
-                "status":"paused",
-                "uri":{"raw":"tcp://localhost","scheme":"tcp"}
-            }"#;
-            assert!(serde_json::from_str::<Stream>(stream).is_err());
+        fn serde_unknown_stream_status_maps_to_unknown() {
+            assert_eq!(StreamStatus::from("paused"), StreamStatus::Unknown);
+            let status: StreamStatus = serde_json::from_str("\"paused\"").unwrap();
+            assert_eq!(status, StreamStatus::Unknown);
         }
 
         #[test]
-        fn unknown_status_string_behaves_differently_for_manual_vs_serde_paths() {
-            assert_eq!(StreamStatus::from("paused"), StreamStatus::Unknown);
+        fn stream_deserialize_unknown_status_is_forward_compatible() {
             let stream = r#"{
                 "id":"s1",
                 "status":"paused",
                 "uri":{"raw":"tcp://localhost","scheme":"tcp"}
             }"#;
-            assert!(serde_json::from_str::<Stream>(stream).is_err());
+            let decoded: Stream = serde_json::from_str(stream).unwrap();
+            assert_eq!(decoded.status, StreamStatus::Unknown);
+        }
+
+        #[test]
+        fn unknown_stream_status_round_trips_as_unknown() {
+            let status = StreamStatus::Unknown;
+            let json = serde_json::to_string(&status).unwrap();
+            assert_eq!(json, "\"unknown\"");
+            let decoded: StreamStatus = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, StreamStatus::Unknown);
         }
 
         #[test]

@@ -2,7 +2,7 @@
 //!
 //! For every [`MessagePayload`] variant reachable with the crate's **default**
 //! features (Hello, ServerSettings, ClientInfo, CodecHeader, WireChunk, Time,
-//! Error, and the raw StreamTags variant), we generate arbitrary *valid*
+//! Error, and raw passthrough payloads for StreamTags/Base), we generate arbitrary *valid*
 //! instances — random strings including unicode and empty, full-range numeric
 //! fields, and arbitrary byte payloads — then serialize and deserialize and
 //! assert the decoded value equals the input.
@@ -322,6 +322,19 @@ proptest! {
         }
     }
 
+    // Base also uses raw passthrough payload handling in the factory.
+    #[test]
+    fn prop_frame_base_type_round_trips_as_raw_stream_tags(data in arb_bytes()) {
+        let out = frame_round_trip(
+            MessageType::Base,
+            MessagePayload::StreamTags(data.clone()),
+        );
+        match out {
+            MessagePayload::StreamTags(d) => prop_assert_eq!(d, data),
+            other => prop_assert!(false, "expected StreamTags for Base, got {:?}", other),
+        }
+    }
+
     // ---- No-panic fuzz on untrusted parsing entry points -----------------
 
     /// Feeding arbitrary bytes to the header parser must never panic; Ok or Err
@@ -369,6 +382,27 @@ proptest! {
         match out.payload {
             MessagePayload::StreamTags(bytes) => prop_assert_eq!(bytes, payload),
             other => prop_assert!(false, "expected StreamTags for Unknown, got {:?}", other),
+        }
+    }
+
+    #[cfg(not(feature = "custom-protocol"))]
+    #[test]
+    fn prop_factory_from_u16_unknown_ids_round_trip_as_raw_stream_tags(
+        raw_type in 9u16..=u16::MAX,
+        payload in arb_bytes(),
+    ) {
+        let base = BaseMessage {
+            msg_type: MessageType::from_u16(raw_type),
+            id: 0,
+            refers_to: 0,
+            sent: Timeval::default(),
+            received: Timeval::default(),
+            size: payload.len() as u32,
+        };
+        let out = factory::deserialize(base, &payload).expect("deserialize");
+        match out.payload {
+            MessagePayload::StreamTags(bytes) => prop_assert_eq!(bytes, payload),
+            other => prop_assert!(false, "expected StreamTags for from_u16 unknown id, got {:?}", other),
         }
     }
 

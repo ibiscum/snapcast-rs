@@ -12,7 +12,7 @@ use thiserror::Error;
 /// Errors when parsing a [`SampleFormat`] from a string.
 #[derive(Debug, Error)]
 pub enum SampleFormatError {
-    /// The string does not have the expected `rate:bits:channels` format.
+    /// The string is malformed or contains an out-of-range field.
     #[error("sample format must be <rate>:<bits>:<channels>, got {0:?}")]
     InvalidFormat(String),
     /// A numeric field could not be parsed.
@@ -124,6 +124,7 @@ impl Default for SampleFormat {
 
 impl fmt::Display for SampleFormat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Canonical output form: unspecified values are rendered as `0`.
         write!(f, "{}:{}:{}", self.rate, self.bits, self.channels)
     }
 }
@@ -201,6 +202,13 @@ mod tests {
     }
 
     #[test]
+    fn parse_accepts_u16_boundary_values() {
+        let sf: SampleFormat = "48000:65535:65535".parse().unwrap();
+        assert_eq!(sf.bits(), u16::MAX);
+        assert_eq!(sf.channels(), u16::MAX);
+    }
+
+    #[test]
     fn sample_size_16bit() {
         let sf = SampleFormat::new(48000, 16, 2);
         assert_eq!(sf.sample_size(), 2);
@@ -259,5 +267,11 @@ mod tests {
         let s = original.to_string();
         let parsed: SampleFormat = s.parse().unwrap();
         assert_eq!(original, parsed);
+    }
+
+    #[test]
+    fn wildcard_input_display_is_canonical_zero_form() {
+        let sf: SampleFormat = "*:*:*".parse().unwrap();
+        assert_eq!(sf.to_string(), "0:0:0");
     }
 }

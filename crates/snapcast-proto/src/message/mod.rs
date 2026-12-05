@@ -14,7 +14,10 @@ pub mod wire_chunk;
 /// Message type identifiers matching the C++ `message_type` enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageType {
-    /// Base message (type 0), header only.
+    /// Base message (type 0).
+    ///
+    /// The protocol typically uses this as a header-only/control type. The
+    /// typed factory keeps any payload bytes as raw passthrough.
     Base,
     /// Codec header (type 1).
     CodecHeader,
@@ -36,10 +39,11 @@ pub enum MessageType {
     /// Application-defined message (type 9+).
     #[cfg(feature = "custom-protocol")]
     Custom(u16),
-    /// Unrecognized message type — payload is skipped/ignored.
+    /// Unrecognized message type ID.
     ///
     /// With `custom-protocol` enabled, [`MessageType::from_u16`] maps `9..`
-    /// to [`MessageType::Custom`] instead of this variant.
+    /// to [`MessageType::Custom`] instead of this variant. Without that
+    /// feature, typed decoding preserves payload bytes as raw passthrough.
     Unknown(u16),
 }
 
@@ -135,6 +139,15 @@ mod tests {
     fn unknown_variant_round_trips_raw_id() {
         let raw: u16 = MessageType::Unknown(0xBEEF).into();
         assert_eq!(raw, 0xBEEF);
+    }
+
+    #[test]
+    fn unknown_variant_with_reserved_id_encodes_raw_id() {
+        // `Unknown` can still be constructed explicitly. Encoding must preserve
+        // the raw wire id, even if it is in the built-in reserved range.
+        let raw: u16 = MessageType::Unknown(8).into();
+        assert_eq!(raw, 8);
+        assert_eq!(MessageType::from_u16(raw), MessageType::Error);
     }
 
     #[test]

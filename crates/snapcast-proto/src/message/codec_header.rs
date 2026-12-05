@@ -205,6 +205,29 @@ mod tests {
     }
 
     #[test]
+    fn write_to_oversized_fields_return_payload_too_large() {
+        let oversized_codec = CodecHeader {
+            codec: "x".repeat(DEFAULT_MAX_PAYLOAD_SIZE as usize + 1),
+            payload: vec![],
+        };
+        let mut buf = Vec::new();
+        assert!(matches!(
+            oversized_codec.write_to(&mut buf),
+            Err(ProtoError::PayloadTooLarge { .. })
+        ));
+
+        let oversized_payload = CodecHeader {
+            codec: "pcm".into(),
+            payload: vec![0u8; DEFAULT_MAX_PAYLOAD_SIZE as usize + 1],
+        };
+        let mut buf = Vec::new();
+        assert!(matches!(
+            oversized_payload.write_to(&mut buf),
+            Err(ProtoError::PayloadTooLarge { .. })
+        ));
+    }
+
+    #[test]
     fn read_from_max_codec_length_then_truncated_body_is_io_error() {
         let mut buf = Vec::new();
         buf.extend_from_slice(&DEFAULT_MAX_PAYLOAD_SIZE.to_le_bytes());
@@ -221,5 +244,26 @@ mod tests {
         buf.extend_from_slice(&DEFAULT_MAX_PAYLOAD_SIZE.to_le_bytes());
         let mut cursor = std::io::Cursor::new(buf);
         assert!(matches!(CodecHeader::read_from(&mut cursor), Err(ProtoError::Io(_))));
+    }
+
+    #[test]
+    fn read_from_does_not_consume_trailing_bytes() {
+        let msg = CodecHeader {
+            codec: "pcm".into(),
+            payload: vec![1, 2, 3],
+        };
+        let mut buf = Vec::new();
+        msg.write_to(&mut buf).unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+
+        let mut cursor = std::io::Cursor::new(&buf);
+        let decoded = CodecHeader::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, msg);
+        assert_eq!(cursor.position(), msg.wire_size() as u64);
+
+        let mut trailing = [0u8; 1];
+        use std::io::Read;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing[0], 0xAA);
     }
 }

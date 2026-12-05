@@ -151,6 +151,56 @@ mod tests {
     }
 
     #[test]
+    fn read_from_does_not_consume_trailing_bytes() {
+        let ss = ServerSettings {
+            buffer_ms: 1000,
+            latency: 0,
+            volume: 100,
+            muted: false,
+        };
+        let mut buf = Vec::new();
+        ss.write_to(&mut buf).unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+
+        let mut cursor = std::io::Cursor::new(&buf);
+        let decoded = ServerSettings::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, ss);
+        assert_eq!(cursor.position(), ss.wire_size() as u64);
+
+        let mut trailing = [0u8; 1];
+        use std::io::Read;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing[0], 0xAA);
+    }
+
+    #[test]
+    fn write_to_propagates_io_error() {
+        struct FailingWriter;
+
+        impl std::io::Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("forced write failure"))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let ss = ServerSettings {
+            buffer_ms: 1000,
+            latency: 0,
+            volume: 100,
+            muted: false,
+        };
+        let mut writer = FailingWriter;
+        assert!(matches!(
+            ss.write_to(&mut writer),
+            Err(ProtoError::Io(_))
+        ));
+    }
+
+    #[test]
     fn out_of_range_volume_is_preserved_at_proto_layer() {
         let ss = ServerSettings {
             buffer_ms: 1000,

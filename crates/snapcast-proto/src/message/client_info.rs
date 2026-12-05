@@ -11,6 +11,7 @@ use crate::message::wire;
 
 /// Client info JSON payload.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClientInfo {
     /// Playback volume (typically 0–100).
     ///
@@ -77,6 +78,17 @@ mod tests {
     }
 
     #[test]
+    fn json_field_names_match_expected_wire_contract() {
+        let ci = ClientInfo {
+            volume: 42,
+            muted: true,
+        };
+        let json = serde_json::to_string(&ci).unwrap();
+        assert!(json.contains("\"volume\""));
+        assert!(json.contains("\"muted\""));
+    }
+
+    #[test]
     fn read_from_truncated_json_payload_errors() {
         // Declared length is 10 bytes, payload provides only 5 bytes.
         let mut buf = Vec::new();
@@ -120,6 +132,27 @@ mod tests {
             ClientInfo::read_from(&mut cursor),
             Err(ProtoError::Utf8(_))
         ));
+    }
+
+    #[test]
+    fn read_from_does_not_consume_trailing_bytes() {
+        let ci = ClientInfo {
+            volume: 55,
+            muted: false,
+        };
+        let mut buf = Vec::new();
+        ci.write_to(&mut buf).unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+
+        let mut cursor = std::io::Cursor::new(&buf);
+        let decoded = ClientInfo::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, ci);
+        assert_eq!(cursor.position(), ci.wire_size() as u64);
+
+        let mut trailing = [0u8; 1];
+        use std::io::Read;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing[0], 0xAA);
     }
 
     #[test]

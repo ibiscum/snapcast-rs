@@ -25,6 +25,11 @@ pub fn now_usec() -> i64 {
     monotonic_usec()
 }
 
+#[inline]
+fn sec_nsec_to_usec(sec: i64, nsec: i64) -> i64 {
+    sec.saturating_mul(1_000_000).saturating_add(nsec / 1_000)
+}
+
 /// Monotonic microsecond clock.
 #[allow(unsafe_code)] // FFI: mach_continuous_time (macOS), clock_gettime (Linux)
 fn monotonic_usec() -> i64 {
@@ -67,9 +72,9 @@ fn monotonic_usec() -> i64 {
             "clock_gettime(CLOCK_MONOTONIC) failed: {}",
             std::io::Error::last_os_error()
         );
-        let sec = ts.tv_sec;
-        let nsec = ts.tv_nsec;
-        sec * 1_000_000 + nsec / 1_000
+        let sec = i64::try_from(ts.tv_sec).expect("CLOCK_MONOTONIC tv_sec out of i64 range");
+        let nsec = i64::from(ts.tv_nsec);
+        sec_nsec_to_usec(sec, nsec)
     }
     #[cfg(not(unix))]
     {
@@ -94,5 +99,12 @@ mod tests {
             assert!(cur >= prev, "clock must not go backwards: {prev} -> {cur}");
             prev = cur;
         }
+    }
+
+    #[test]
+    fn sec_nsec_to_usec_avoids_32bit_overflow() {
+        let sec = i64::from(i32::MAX);
+        let nsec = 999_999_999_i64;
+        assert_eq!(sec_nsec_to_usec(sec, nsec), sec * 1_000_000 + 999_999);
     }
 }
