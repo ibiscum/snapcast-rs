@@ -28,6 +28,7 @@ fn valid_decoded_size(bytes: usize, frame_size: usize) -> bool {
 /// F32 LZ4 decoder.
 pub struct F32Lz4Decoder {
     sample_format: SampleFormat,
+    header_configured: bool,
     #[cfg(feature = "encryption")]
     decryptor: Option<crate::crypto::ChunkDecryptor>,
     #[cfg(feature = "encryption")]
@@ -78,12 +79,17 @@ impl Decoder for F32Lz4Decoder {
         }
 
         self.sample_format = SampleFormat::new(rate, bits, channels);
+        self.header_configured = true;
         tracing::info!(rate, channels, bits, "F32LZ4 decoder initialized");
         Ok(self.sample_format)
     }
 
     fn decode(&mut self, data: &mut Vec<u8>) -> Result<bool> {
         if data.is_empty() {
+            return Ok(false);
+        }
+        if !self.header_configured {
+            tracing::warn!("F32LZ4 decoder received chunk before codec header");
             return Ok(false);
         }
 
@@ -149,6 +155,7 @@ impl Decoder for F32Lz4Decoder {
 pub fn create(encryption_psk: Option<&str>) -> F32Lz4Decoder {
     F32Lz4Decoder {
         sample_format: SampleFormat::default(),
+        header_configured: false,
         decryptor: None,
         encryption_psk: encryption_psk.map(String::from),
     }
@@ -159,6 +166,7 @@ pub fn create(encryption_psk: Option<&str>) -> F32Lz4Decoder {
 pub fn create() -> F32Lz4Decoder {
     F32Lz4Decoder {
         sample_format: SampleFormat::default(),
+        header_configured: false,
     }
 }
 
@@ -268,6 +276,15 @@ mod tests {
         let mut data = lz4_flex::compress_prepend_size(&[1u8; 8]);
         data.truncate(data.len() - 1);
         assert!(!dec.decode(&mut data).unwrap());
+    }
+
+    #[test]
+    fn decode_before_header_returns_false_and_preserves_input() {
+        let mut dec = plain_decoder();
+        let original = lz4_flex::compress_prepend_size(&[1u8; 8]);
+        let mut data = original.clone();
+        assert!(!dec.decode(&mut data).unwrap());
+        assert_eq!(data, original);
     }
 
     #[test]

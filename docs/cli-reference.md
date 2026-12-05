@@ -117,7 +117,7 @@ snapclient-rs [OPTIONS] [URL]
   - Print help.
 
 - `-V, --version`
-  - Print version.
+  - Print version and enabled compile-time feature options.
 
 ### client examples
 
@@ -208,7 +208,7 @@ snapserver-rs [OPTIONS]
   - Print help.
 
 - `-V, --version`
-  - Print version.
+  - Print version and enabled compile-time feature options.
 
 ## source URI reference for --source
 

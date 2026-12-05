@@ -6,6 +6,7 @@
 
 * **snapclient:** implement `--soundcard` selection for CPAL playback (`default`, device index, or device name) and add regression coverage for out-of-range index diagnostics
 * **snapclient:** align URL resolution with upstream defaults by using `tcp://_snapcast._tcp` when URL is omitted under `mdns`, resolving mDNS service identifiers in URL hosts, and requiring explicit URL when `mdns` is disabled
+* **snapclient/snapserver:** include enabled compile-time feature flags in `-V/--version` output for both binaries to improve runtime diagnostics
 
 ### Documentation
 
@@ -14,10 +15,29 @@
 * rewrite systemd deployment guidance with complete server/client unit + configuration recommendations, including dependency wiring and startup sequence
 * add systemd guidance for dual FIFO sources (`shairport-sync` + `mpd`) at `48000:32:2`, including startup dependencies and hardware mixer client examples
 * add a dedicated MPD source systemd guide with FIFO wiring, startup ordering, and hardware-mixer client recommendations
+* move detailed Raspberry Pi build/install guidance from README into dedicated docs and cross-link related documentation sections
+* update systemd user-service examples to use WebSocket transport defaults and document troubleshooting for startup ordering, FIFO lifecycle, and mDNS link-local IPv6 scope identifiers
 
 ### Bug Fixes
 
 * **crypto-tests:** replace hard-coded encryption salt literals in `snapcast-client` and `snapcast-proto` HKDF tests with generated per-test salts to satisfy CodeQL hard-coded-salt findings while preserving determinism/salt-sensitivity coverage
+* **snapcast-client:** add null-decoder regression coverage for empty-payload passthrough behavior to keep wirechunk handling expectations explicit and stable
+* **snapserver-rs:** harden HTTP/TCP/WebSocket JSON-RPC request parsing by enforcing object-shaped payloads and using typed extraction paths for parse-error handling
+* **snapcast-client:** harden websocket URL handling for IPv6 by normalizing bracketed hosts and encoding interface scopes (`%` → `%25`) consistently for `ws://` and `wss://`
+* **snapcast-client:** tighten decoder validation and lifecycle behavior (f32lz4 requires configured header before decode, FLAC STREAMINFO checks, RIFF/PCM chunk-boundary and format-field validation) with targeted regression tests
+* **snapcast-client:** harden Opus header validation by rejecting truncated `OpusHead` and zero-valued pseudo-header fields (`rate`, `bits`, `channels`), and add regressions for invalid-frame input preservation
+* **snapcast-client:** harden Vorbis header parsing by validating Ogg page data/lacing boundaries and first-packet completeness, and add regressions for truncated-page and invalid-frame input-preservation behavior
+* **crypto-tests:** replace deterministic nonce/salt test literals in encryption-related helpers and decoder tests with generated test bytes while preserving behavior coverage
+* **snapcast-client:** align `ServerSettings` scheme semantics/docs with actual transport support (`tcp`, `ws`, `wss`) and add regression coverage that websocket scheme values are preserved at the config layer
+* **snapcast-client:** fix 24-bit PCM-to-f32 conversion in controller audio-frame export by decoding packed 3-byte samples with sign extension (instead of incorrect 4-byte chunking), with regression tests for sign handling and trailing-byte behavior
+* **snapcast-client:** resolve crypto-test contradiction around minimum encrypted-frame length by asserting valid empty-payload frames (`nonce+tag`) succeed while invalid all-zero frames at the same length are rejected
+* **snapcast-client:** align `DoubleBuffer` docs with centered-mean behavior and add regression coverage for `median(0)` fallback plus truncation-toward-zero semantics
+* **snapcast-client:** align `ClientConfig.scheme` docs with feature-gated transport behavior and add regressions that `ws`/`wss` are rejected with explicit diagnostics when required features are not compiled
+* **snapcast-client:** fix 24-bit PCM resampler input handling to ignore the padded high byte and sign-extend from the low 24 bits, with regression coverage for noisy padding bytes
+* **snapcast-client:** refactor resampler processing to use preallocated scratch buffers and `rubato::process_into_buffer` for allocation-free steady-state block processing, with regression coverage for scratch-capacity reuse
+* **snapcast-client:** add a lock-free SPSC resampler bridge for variable-sized input/output buffering around fixed-size rubato blocks, with regressions for ordering and capacity validation
+* **snapcast-client:** make stream silence helpers consistently zero the entire output buffer on underrun, and add regressions for larger-than-requested output slices
+* **snapcast-client:** harden `TimeProvider::set_diff_ms` conversion by centralizing finite/range checks before truncation, and add boundary regression coverage for the inclusive `i64::MIN` microsecond limit
 
 ## [0.18.0](https://github.com/metaneutrons/snapcast-rs/compare/v0.17.2...v0.18.0) (2026-09-12)
 

@@ -466,9 +466,8 @@ impl Stream {
 
     /// Fill `output` with silence.
     pub fn get_silence(&self, output: &mut [u8], frames: u32) {
-        let bytes = frames as usize * self.format.frame_size() as usize;
-        let len = bytes.min(output.len());
-        output[..len].fill(0);
+        let _ = frames;
+        output.fill(0);
     }
 
     /// Like [`get_player_chunk`](Self::get_player_chunk), but fills silence on failure.
@@ -868,6 +867,15 @@ mod tests {
     }
 
     #[test]
+    fn get_silence_zeroes_entire_buffer_even_if_frames_are_smaller() {
+        let f = fmt();
+        let s = Stream::new(f);
+        let mut buf = vec![0xAAu8; 12];
+        s.get_silence(&mut buf, 1);
+        assert!(buf.iter().all(|&b| b == 0));
+    }
+
+    #[test]
     fn or_silence_fills_when_empty() {
         let f = fmt();
         let mut s = Stream::new(f);
@@ -878,6 +886,16 @@ mod tests {
             buf.iter().all(|&b| b == 0),
             "silence is written on underrun"
         );
+    }
+
+    #[test]
+    fn or_silence_zeroes_full_output_when_underrun_with_larger_buffer() {
+        let f = fmt();
+        let mut s = Stream::new(f);
+        let mut buf = vec![0xAAu8; 17];
+        let result = s.get_player_chunk_or_silence(100_000_000, 0, &mut buf, 1);
+        assert!(!result);
+        assert!(buf.iter().all(|&b| b == 0));
     }
 
     // ---- hard-sync chunk skipping (age > 0 path) ----

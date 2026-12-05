@@ -6,11 +6,10 @@ mod player;
 use std::time::Duration;
 
 use anyhow::Context;
-use clap::Parser;
 use snapcast_client::{ClientCommand, ClientConfig, ClientEvent, SnapClient};
 
 fn main() -> anyhow::Result<()> {
-    let cli = cli::Cli::parse();
+    let cli = cli::Cli::parse_with_build_info();
 
     logging::init(&cli.logsink, &cli.logfilter)?;
 

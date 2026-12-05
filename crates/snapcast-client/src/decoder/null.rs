@@ -58,4 +58,12 @@ mod tests {
         assert_eq!(bytes, vec![0xAA, 0xBB, 0xCC]);
         assert_eq!(dec.output_encoding(), SampleEncoding::PcmInt);
     }
+
+    #[test]
+    fn null_codec_empty_payload_remains_unchanged() {
+        let mut dec = NullDecoder::new();
+        let mut bytes = Vec::new();
+        assert!(dec.decode(&mut bytes).unwrap());
+        assert!(bytes.is_empty());
+    }
 }
