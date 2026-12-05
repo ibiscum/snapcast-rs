@@ -164,7 +164,7 @@ mod tests {
     fn decrypt_with_tampered_tag_fails() {
         let psk = "key";
         let salt = random_salt();
-        let nonce = [8u8; CRYPTO_NONCE_LEN];
+        let nonce = random_nonce();
         let plaintext = b"tag-check";
         let mut chunk = encrypt_chunk(psk, &salt, nonce, plaintext);
         let last = chunk.len() - 1;
