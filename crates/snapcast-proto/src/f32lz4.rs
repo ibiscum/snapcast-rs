@@ -88,6 +88,17 @@ pub fn split_encrypted_chunk(data: &[u8]) -> Option<([u8; CRYPTO_NONCE_LEN], &[u
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "encryption")]
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[cfg(feature = "encryption")]
+    fn random_salt() -> [u8; F32LZ4_SALT_LEN] {
+        static SALT_COUNTER: AtomicU64 = AtomicU64::new(0);
+        let mut salt = [0u8; F32LZ4_SALT_LEN];
+        salt[..8].copy_from_slice(&SALT_COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+        salt[8..].copy_from_slice(b"proto-ts");
+        salt
+    }
 
     #[test]
     fn header_constants_match_wire_layout() {
@@ -116,9 +127,11 @@ mod tests {
     #[cfg(feature = "encryption")]
     #[test]
     fn derived_key_is_deterministic_and_salt_sensitive() {
-        let key1 = derive_encryption_key(b"my-psk", b"salt-a");
-        let key2 = derive_encryption_key(b"my-psk", b"salt-a");
-        let key3 = derive_encryption_key(b"my-psk", b"salt-b");
+        let salt_a = random_salt();
+        let salt_b = random_salt();
+        let key1 = derive_encryption_key(b"my-psk", &salt_a);
+        let key2 = derive_encryption_key(b"my-psk", &salt_a);
+        let key3 = derive_encryption_key(b"my-psk", &salt_b);
         assert_eq!(key1, key2);
         assert_ne!(key1, key3);
     }
