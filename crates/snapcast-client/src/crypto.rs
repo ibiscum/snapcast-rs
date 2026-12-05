@@ -101,7 +101,7 @@ mod tests {
     fn decrypt_roundtrip_empty_plaintext_succeeds() {
         let psk = "key";
         let salt = random_salt();
-        let nonce = [3u8; CRYPTO_NONCE_LEN];
+        let nonce = random_nonce();
         let chunk = encrypt_chunk(psk, &salt, nonce, b"");
 
         let dec = ChunkDecryptor::new(psk, &salt);
@@ -151,7 +151,7 @@ mod tests {
     fn decrypt_with_tampered_ciphertext_fails() {
         let psk = "key";
         let salt = random_salt();
-        let nonce = [9u8; CRYPTO_NONCE_LEN];
+        let nonce = random_nonce();
         let plaintext = b"hello";
         let mut chunk = encrypt_chunk(psk, &salt, nonce, plaintext);
         chunk[CRYPTO_NONCE_LEN] ^= 0x01;
