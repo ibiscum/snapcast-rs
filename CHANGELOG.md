@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.19.0](https://github.com/metaneutrons/snapcast-rs/compare/v0.18.0...v0.19.0) (2026-12-06)
 
 ### Features
 
