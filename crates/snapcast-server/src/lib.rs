@@ -428,7 +428,7 @@ fn default_codec() -> &'static str {
     #[cfg(feature = "flac")]
     return snapcast_proto::CODEC_FLAC;
     #[cfg(all(feature = "flac-rusty", not(feature = "flac")))]
-    return encoder::CODEC_RUSTY_FLAC;
+    return encoder::CODEC_FLAC_RUSTY_ALIAS;
     #[cfg(all(feature = "f32lz4", not(any(feature = "flac", feature = "flac-rusty"))))]
     return snapcast_proto::CODEC_F32LZ4;
     #[cfg(not(any(feature = "flac", feature = "flac-rusty", feature = "f32lz4")))]

@@ -10,7 +10,7 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 use snapcast_server::{ServerCommand, ServerEvent, SnapServer};
 use std::collections::HashMap;
 
-const CODEC_RUSTY_FLAC: &str = "rusty_flac";
+const CODEC_FLAC_RUSTY: &str = "flac-rusty";
 
 /// JSON-RPC event forwarded from control/HTTP handlers to the binary's event loop.
 #[derive(Debug)]
@@ -66,7 +66,7 @@ struct Cli {
     #[arg(long)]
     buffer: Option<u32>,
 
-    /// Default codec: f32lz4, f32lz4e, pcm, flac, rusty_flac, opus, ogg
+    /// Default codec: f32lz4, f32lz4e, pcm, flac, flac-rusty, opus, ogg
     #[arg(long)]
     codec: Option<String>,
 
@@ -156,7 +156,7 @@ fn compute_stream_chunk_frames(
     // Others: 20ms worth of frames at the configured sample rate.
     const FLAC_BLOCK_FRAMES: usize = 1152;
     const DEFAULT_CHUNK_MS: usize = 20;
-    if codec == snapcast_proto::CODEC_FLAC || codec == CODEC_RUSTY_FLAC {
+    if codec == snapcast_proto::CODEC_FLAC || codec == CODEC_FLAC_RUSTY {
         return Ok(FLAC_BLOCK_FRAMES);
     }
 
@@ -638,10 +638,10 @@ mod tests {
         assert_eq!(flac_frames, 1152);
 
         let flac_rusty_frames = compute_stream_chunk_frames(
-            CODEC_RUSTY_FLAC,
+            CODEC_FLAC_RUSTY,
             snapcast_proto::SampleFormat::new(1, 16, 2),
         )
-        .expect("rusty_flac chunk frames");
+        .expect("flac-rusty chunk frames");
         assert_eq!(flac_rusty_frames, 1152);
 
         let pcm_frames =

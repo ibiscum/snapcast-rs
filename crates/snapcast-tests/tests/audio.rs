@@ -91,9 +91,9 @@ async fn audio_round_trip() {
 
 #[cfg(feature = "flac-rusty")]
 #[tokio::test]
-async fn audio_round_trip_with_rusty_flac_server_codec() {
+async fn audio_round_trip_with_flac_rusty_server_codec() {
     let server = start_server_with_config(snapcast_server::ServerConfig {
-        codec: "rusty_flac".to_string(),
+        codec: "flac-rusty".to_string(),
         sample_format: "48000:16:2".to_string(),
         ..snapcast_server::ServerConfig::default()
     })

@@ -4,12 +4,12 @@
 
 ### Features
 
-* **snapcast-server/snapserver-rs:** add a feature-gated `rusty_flac` backend exposed as `--codec rusty_flac` (wire codec negotiation remains `flac`), including encoder selection wiring and compile-time feature forwarding
+* **snapcast-server/snapserver-rs:** add a feature-gated `rusty_flac` backend exposed as `--codec flac-rusty` (wire codec negotiation remains `flac`), including encoder selection wiring and compile-time feature forwarding
 
 ### Bug Fixes
 
 * **snapcast-client:** make FLAC chunk decoding compatible with `rusty_flac` frame streams by decoding chunk payloads through `flac-codec` file-mode decode with the negotiated STREAMINFO header, and add focused regression coverage for streaming `rusty_flac` frame chunks
-* **snapcast-tests:** add feature-gated end-to-end audio round-trip coverage for server codec `rusty_flac` to verify server/client interoperability in the integration harness
+* **snapcast-tests:** add feature-gated end-to-end audio round-trip coverage for server codec `flac-rusty` to verify server/client interoperability in the integration harness
 * **snapserver-rs:** make librespot source validation and metadata parsing consistent by rejecting partial credentials (`username`/`password` must be provided together), restricting track-title extraction to `librespot_playback::player` loaded lines, trimming extracted titles, and adding targeted regression tests
 * **snapserver-rs:** make shared stream PCM pumping surface non-EOF read failures with explicit warnings (while keeping EOF restart behavior), and add regression tests for chunk payload forwarding, timestamp-step consistency, and paced first-chunk emission semantics
 * **snapserver-rs:** harden pipe-stream chunk sizing by rejecting `usize` overflow instead of saturating to a misleading size, and add regression tests for overflow and zero-frame-size validation

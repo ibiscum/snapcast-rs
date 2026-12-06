@@ -183,8 +183,8 @@ snapserver-rs [OPTIONS]
 
 - `--codec <CODEC>`
   - Default codec.
-  - Supported values include: `f32lz4`, `f32lz4e`, `pcm`, `flac`, `rusty_flac`, `opus`, `ogg`.
-  - `rusty_flac` is available only when built with feature `flac-rusty`; on
+  - Supported values include: `f32lz4`, `f32lz4e`, `pcm`, `flac`, `flac-rusty`, `opus`, `ogg`.
+  - `flac-rusty` is available only when built with feature `flac-rusty`; on
     the wire this still advertises codec `flac` to clients.
 
 - `--sampleformat <SAMPLEFORMAT>`

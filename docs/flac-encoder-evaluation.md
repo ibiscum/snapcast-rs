@@ -235,7 +235,7 @@ adoption).
 
 This also is not a rejection of `rusty_flac`. It is now a validated option at
 the spike level and integrated as an opt-in backend in
-`snapcast-server`/`snapserver-rs` (`--codec rusty_flac` with feature
+`snapcast-server`/`snapserver-rs` (`--codec flac-rusty` with feature
 `flac-rusty`). Default guidance remains: keep `flacenc` as default, and use
 `rusty_flac` when wider FLAC format support (32-bit and >96 kHz) is required.
 
