@@ -45,6 +45,7 @@ custom-protocol = ["snapcast-proto/custom-protocol"]
 [dev-dependencies]
 proptest = "1"
 getrandom = "0.4.2"
+rusty_flac = "0.5.2"
 
 [package.metadata.docs.rs]
 all-features = false

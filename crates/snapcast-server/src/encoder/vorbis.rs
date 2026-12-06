@@ -98,7 +98,8 @@ impl Encoder for VorbisEncoder {
         if channels == 0 {
             bail!("channels must be > 0");
         }
-        let channels_u8 = u8::try_from(channels).map_err(|_| anyhow::anyhow!("channels must fit in u8"))?;
+        let channels_u8 =
+            u8::try_from(channels).map_err(|_| anyhow::anyhow!("channels must fit in u8"))?;
 
         // Build per-channel f32 buffers
         let channel_bufs: Vec<Vec<f32>> = match input {

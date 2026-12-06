@@ -300,6 +300,8 @@ impl SnapClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "websocket")]
+    use futures_util::{SinkExt, StreamExt};
     use snapcast_proto::MessageType;
     use snapcast_proto::message::base::BaseMessage;
     #[cfg(feature = "websocket")]
@@ -315,8 +317,6 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::timeout;
-    #[cfg(feature = "websocket")]
-    use futures_util::{SinkExt, StreamExt};
     #[cfg(feature = "websocket")]
     use tokio_tungstenite::accept_async;
     #[cfg(feature = "websocket")]
@@ -707,22 +707,27 @@ mod tests {
                     codec: "null".into(),
                     payload: vec![],
                 });
-                ws.send(Message::Binary(factory::serialize(&mut base, &codec).unwrap().into()))
-                    .await
-                    .unwrap();
+                ws.send(Message::Binary(
+                    factory::serialize(&mut base, &codec).unwrap().into(),
+                ))
+                .await
+                .unwrap();
 
                 base.msg_type = MessageType::WireChunk;
                 let chunk = MessagePayload::WireChunk(WireChunk {
                     timestamp: Timeval::default(),
                     payload: vec![0x00, 0x40, 0x00, 0xC0],
                 });
-                ws.send(Message::Binary(factory::serialize(&mut base, &chunk).unwrap().into()))
-                    .await
-                    .unwrap();
+                ws.send(Message::Binary(
+                    factory::serialize(&mut base, &chunk).unwrap().into(),
+                ))
+                .await
+                .unwrap();
 
                 let stream_started = timeout(Duration::from_secs(2), async {
                     loop {
-                        if let Some(ClientEvent::StreamStarted { codec, .. }) = events.recv().await {
+                        if let Some(ClientEvent::StreamStarted { codec, .. }) = events.recv().await
+                        {
                             return codec;
                         }
                     }

@@ -123,7 +123,10 @@ mod tests {
     fn read_from_truncated_payload_is_io_error() {
         let truncated = [0u8; (Time::SIZE as usize) - 1];
         let mut cursor = std::io::Cursor::new(truncated);
-        assert!(matches!(Time::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            Time::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]
@@ -145,10 +148,7 @@ mod tests {
     #[test]
     fn write_to_propagates_io_error() {
         let msg = Time {
-            latency: Timeval {
-                sec: 1,
-                usec: 2,
-            },
+            latency: Timeval { sec: 1, usec: 2 },
         };
         let mut writer = FailingWriter;
         assert!(matches!(msg.write_to(&mut writer), Err(ProtoError::Io(_))));

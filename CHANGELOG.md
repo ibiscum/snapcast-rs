@@ -1,5 +1,43 @@
 # Changelog
 
+## [Unreleased]
+
+### Features
+
+* **snapcast-server/snapserver-rs:** add a feature-gated `rusty_flac` backend exposed as `--codec rusty_flac` (wire codec negotiation remains `flac`), including encoder selection wiring and compile-time feature forwarding
+
+### Bug Fixes
+
+* **snapcast-client:** make FLAC chunk decoding compatible with `rusty_flac` frame streams by decoding chunk payloads through `flac-codec` file-mode decode with the negotiated STREAMINFO header, and add focused regression coverage for streaming `rusty_flac` frame chunks
+* **snapcast-tests:** add feature-gated end-to-end audio round-trip coverage for server codec `rusty_flac` to verify server/client interoperability in the integration harness
+* **snapserver-rs:** make librespot source validation and metadata parsing consistent by rejecting partial credentials (`username`/`password` must be provided together), restricting track-title extraction to `librespot_playback::player` loaded lines, trimming extracted titles, and adding targeted regression tests
+* **snapserver-rs:** make shared stream PCM pumping surface non-EOF read failures with explicit warnings (while keeping EOF restart behavior), and add regression tests for chunk payload forwarding, timestamp-step consistency, and paced first-chunk emission semantics
+* **snapserver-rs:** harden pipe-stream chunk sizing by rejecting `usize` overflow instead of saturating to a misleading size, and add regression tests for overflow and zero-frame-size validation
+* **snapserver-rs:** harden process-stream chunk sizing by rejecting `usize` overflow instead of saturating to a misleading size, and add regression tests for overflow and zero-frame-size validation
+* **snapserver-rs:** harden TCP-stream chunk sizing by rejecting `usize` overflow instead of saturating to a misleading size, and add regression tests for overflow and zero-frame-size validation
+* **snapserver-rs:** harden stream URI parsing by rejecting malformed query tokens that are not `key=value`, and fix percent-decoding to validate UTF-8 so non-ASCII path/query values decode correctly
+* **snapserver-rs:** harden stream URI query parsing by percent-decoding parameter keys consistently with values and rejecting empty keys, with regression tests for encoded keys and malformed `=value` tokens
+* **snapserver-rs:** harden AirPlay chunk-parameter computation by centralizing validation and checked arithmetic, and add regression tests for invalid formats, upper-bound behavior, and expected 20ms chunk sizing
+* **snapserver-rs:** harden file-stream chunk parameter math by rejecting chunk-size and pacing-duration overflows (instead of saturating), and add regression tests for zero frame size plus architecture-aware upper-bound behavior
+* **snapserver-rs:** make bearer-header parsing standards-aligned by accepting case-insensitive `Bearer` schemes with flexible whitespace while still rejecting missing/extra authorization parts, with focused auth regression tests
+* **snapserver-rs:** make stream config source parsing consistent by trimming source values and ignoring blank `source` entries, so empty values do not override defaults, with regression tests for blank/mixed source lists
+* **snapserver-rs:** make TCP control JSON-RPC unknown-method handling notification-safe by only replying with `Method not found` when a request id is present, with regression tests for missing and explicit `null` ids
+* **snapserver-rs:** align HTTP/WebSocket unknown-method handling with JSON-RPC notification semantics by emitting `Method not found` only when request ids are present, with regression tests for missing and explicit `null` ids
+* **snapserver-rs:** make JSON-RPC required-string parameter errors precise by distinguishing missing fields from wrong-typed values (`invalid '<field>': expected string`), with regression tests for non-string `id` and `token` inputs
+* **snapserver-rs:** harden startup stream chunk sizing by validating computed non-FLAC 20ms frame counts before reader startup (rejecting too-low sample rates and overflow), with unit tests for FLAC fixed sizing, standard PCM sizing, and low-rate rejection
+* **snapserver-rs:** make `Server.OnUpdate` notification params consistently object-shaped by coercing non-object status payloads to `{}`, with regression coverage for null-status fallback
+* **snapclient-rs:** harden 24-bit PCM playback conversion by decoding only the packed low 24 bits (ignoring noisy padded high bytes) before normalization, with a regression test proving padded-byte invariance
+* **snapclient-rs:** make URL host parsing consistent by rejecting whitespace in host tokens (including scoped IPv6 zone identifiers), with focused regression tests for malformed host inputs
+* **snapclient-rs:** align deprecated `--host` validation with URL host parsing by rejecting whitespace-containing host values, with regression coverage for malformed legacy host inputs
+* **snapclient-rs:** make `file:<path>` log-sink handling consistent by trimming sink-path whitespace before opening the file, with regression coverage for whitespace-padded sink values
+* **snapclient-rs:** make Linux `--list` fallback behavior explicit by reporting that `--player alsa` listing still uses CPAL devices (same as unknown backends), with unit coverage for fallback diagnostics
+* **snapclient-rs:** make mixer backend parsing consistent by treating mode names case-insensitively (`software|hardware|script|none`), with regression coverage for mixed-case mode inputs
+* **snapclient-rs:** make shutdown signal integration expectations consistent across startup phases by requiring clean exits after handshake begins while accepting signal-terminated exits before first connection, with regression coverage for both `SIGINT` and `SIGTERM`
+
+### Documentation
+
+* update FLAC encoder evaluation with measured three-candidate (`flacenc`, `oxideav-flac`, `rusty_flac`) results and current repo integration status for `rusty_flac`
+
 ## [0.19.0](https://github.com/metaneutrons/snapcast-rs/compare/v0.18.0...v0.19.0) (2026-12-06)
 
 ### Features

@@ -10,6 +10,8 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 use snapcast_server::{ServerCommand, ServerEvent, SnapServer};
 use std::collections::HashMap;
 
+const CODEC_RUSTY_FLAC: &str = "rusty_flac";
+
 /// JSON-RPC event forwarded from control/HTTP handlers to the binary's event loop.
 #[derive(Debug)]
 pub(crate) enum ControlEvent {
@@ -64,7 +66,7 @@ struct Cli {
     #[arg(long)]
     buffer: Option<u32>,
 
-    /// Default codec: f32lz4, f32lz4e, pcm, flac, opus, ogg
+    /// Default codec: f32lz4, f32lz4e, pcm, flac, rusty_flac, opus, ogg
     #[arg(long)]
     codec: Option<String>,
 
@@ -129,6 +131,8 @@ fn compile_time_options() -> Vec<&'static str> {
     let mut options = Vec::new();
     #[cfg(feature = "flac")]
     options.push("feature=flac");
+    #[cfg(feature = "flac-rusty")]
+    options.push("feature=flac-rusty");
     #[cfg(feature = "opus")]
     options.push("feature=opus");
     #[cfg(feature = "vorbis")]
@@ -142,6 +146,30 @@ fn compile_time_options() -> Vec<&'static str> {
     #[cfg(feature = "encryption")]
     options.push("feature=encryption");
     options
+}
+
+fn compute_stream_chunk_frames(
+    codec: &str,
+    format: snapcast_proto::SampleFormat,
+) -> anyhow::Result<usize> {
+    // FLAC level 0-2: 1152 frames, level 3+: 4096 frames
+    // Others: 20ms worth of frames at the configured sample rate.
+    const FLAC_BLOCK_FRAMES: usize = 1152;
+    const DEFAULT_CHUNK_MS: usize = 20;
+    if codec == snapcast_proto::CODEC_FLAC || codec == CODEC_RUSTY_FLAC {
+        return Ok(FLAC_BLOCK_FRAMES);
+    }
+
+    let chunk_frames = (format.rate() as usize)
+        .checked_mul(DEFAULT_CHUNK_MS)
+        .ok_or_else(|| anyhow::anyhow!("stream chunk frame computation overflow"))?
+        / 1000;
+    anyhow::ensure!(
+        chunk_frames > 0,
+        "stream sample rate {} is too low for 20ms chunking",
+        format.rate()
+    );
+    Ok(chunk_frames)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -232,14 +260,18 @@ fn main() -> anyhow::Result<()> {
 
             let tx = server.add_stream(&name);
 
-            // Chunk size matches codec block size:
-            // FLAC level 0-2: 1152 frames, level 3+: 4096 frames
-            // Others: 960 frames (20ms at 48kHz)
-            const FLAC_BLOCK_FRAMES: usize = 1152;
-            const DEFAULT_CHUNK_MS: usize = 20;
-            let chunk_frames = match codec.as_str() {
-                "flac" => FLAC_BLOCK_FRAMES,
-                _ => (format.rate() as usize * DEFAULT_CHUNK_MS) / 1000, // 20ms
+            let chunk_frames = match compute_stream_chunk_frames(&codec, format) {
+                Ok(frames) => frames,
+                Err(e) => {
+                    tracing::error!(
+                        source,
+                        sample_rate = format.rate(),
+                        codec = codec,
+                        error = %e,
+                        "Skipping stream with invalid chunk-frame configuration"
+                    );
+                    continue;
+                }
             };
 
             // Start stream reader
@@ -486,7 +518,10 @@ fn status_payload_for_notification(status: serde_json::Value) -> serde_json::Val
     }
 }
 
-fn client_payload_for_notification(client_id: &str, client: serde_json::Value) -> serde_json::Value {
+fn client_payload_for_notification(
+    client_id: &str,
+    client: serde_json::Value,
+) -> serde_json::Value {
     if client.is_object() {
         client
     } else {
@@ -595,6 +630,33 @@ mod tests {
         assert_eq!(value["title"], "Teardrop");
     }
 
+    #[test]
+    fn compute_stream_chunk_frames_returns_expected_values() {
+        let flac_frames =
+            compute_stream_chunk_frames("flac", snapcast_proto::SampleFormat::new(1, 16, 2))
+                .expect("flac chunk frames");
+        assert_eq!(flac_frames, 1152);
+
+        let flac_rusty_frames = compute_stream_chunk_frames(
+            CODEC_RUSTY_FLAC,
+            snapcast_proto::SampleFormat::new(1, 16, 2),
+        )
+        .expect("rusty_flac chunk frames");
+        assert_eq!(flac_rusty_frames, 1152);
+
+        let pcm_frames =
+            compute_stream_chunk_frames("pcm", snapcast_proto::SampleFormat::new(48_000, 16, 2))
+                .expect("pcm chunk frames");
+        assert_eq!(pcm_frames, 960);
+    }
+
+    #[test]
+    fn compute_stream_chunk_frames_rejects_too_low_sample_rate() {
+        let err = compute_stream_chunk_frames("pcm", snapcast_proto::SampleFormat::new(1, 16, 2))
+            .unwrap_err();
+        assert!(err.to_string().contains("too low"));
+    }
+
     #[tokio::test]
     async fn stream_metadata_bridge_forwards_set_stream_meta_updates() {
         let (meta_tx, meta_rx) = tokio::sync::mpsc::channel::<(String, String)>(8);
@@ -621,7 +683,10 @@ mod tests {
                 metadata,
             } => {
                 assert_eq!(stream_id, "default");
-                assert_eq!(metadata.get("artist"), Some(&serde_json::json!("Massive Attack")));
+                assert_eq!(
+                    metadata.get("artist"),
+                    Some(&serde_json::json!("Massive Attack"))
+                );
                 assert_eq!(metadata.len(), 1);
             }
             other => panic!("unexpected command: {other:?}"),
@@ -637,7 +702,10 @@ mod tests {
                 metadata,
             } => {
                 assert_eq!(stream_id, "default");
-                assert_eq!(metadata.get("artist"), Some(&serde_json::json!("Massive Attack")));
+                assert_eq!(
+                    metadata.get("artist"),
+                    Some(&serde_json::json!("Massive Attack"))
+                );
                 assert_eq!(metadata.get("title"), Some(&serde_json::json!("Teardrop")));
                 assert_eq!(metadata.len(), 2);
             }

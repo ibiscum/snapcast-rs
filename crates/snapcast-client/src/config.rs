@@ -326,20 +326,29 @@ mod tests {
             original.server.server_certificate
         );
         assert_eq!(cloned.server.certificate, original.server.certificate);
-        assert_eq!(cloned.server.certificate_key, original.server.certificate_key);
+        assert_eq!(
+            cloned.server.certificate_key,
+            original.server.certificate_key
+        );
         assert_eq!(cloned.server.key_password, original.server.key_password);
         assert_eq!(cloned.player.player_name, original.player.player_name);
         assert_eq!(cloned.player.parameter, original.player.parameter);
         assert_eq!(cloned.player.latency, original.player.latency);
         assert_eq!(cloned.player.pcm_device.idx, original.player.pcm_device.idx);
-        assert_eq!(cloned.player.pcm_device.name, original.player.pcm_device.name);
+        assert_eq!(
+            cloned.player.pcm_device.name,
+            original.player.pcm_device.name
+        );
         assert_eq!(
             cloned.player.pcm_device.description,
             original.player.pcm_device.description
         );
         assert_eq!(cloned.player.sample_format, original.player.sample_format);
         assert_eq!(cloned.player.mixer.mode, original.player.mixer.mode);
-        assert_eq!(cloned.player.mixer.parameter, original.player.mixer.parameter);
+        assert_eq!(
+            cloned.player.mixer.parameter,
+            original.player.mixer.parameter
+        );
         assert_eq!(cloned.logging.sink, original.logging.sink);
         assert_eq!(cloned.logging.filter, original.logging.filter);
         #[cfg(unix)]

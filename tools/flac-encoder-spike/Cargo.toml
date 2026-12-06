@@ -18,4 +18,5 @@ publish = false
 flacenc = { version = "0.5", default-features = false }
 oxideav-flac = "0.0.11"
 oxideav-core = "0.1"
+rusty_flac = "0.5.2"
 symphonia = { version = "0.5", features = ["flac"] }

@@ -503,7 +503,10 @@ mod tests {
             .expect("expected mapped stream properties");
         assert_eq!(props.playback_status.as_deref(), Some("Playing"));
         assert_eq!(props.volume, Some(42));
-        assert_eq!(props.metadata.as_ref(), Some(&serde_json::json!({"title":"Song"})));
+        assert_eq!(
+            props.metadata.as_ref(),
+            Some(&serde_json::json!({"title":"Song"}))
+        );
     }
 
     #[test]
@@ -513,10 +516,7 @@ mod tests {
             id: "default".into(),
             status: "playing".into(),
             uri: "pipe:///tmp/snapfifo".into(),
-            properties: HashMap::from([(
-                "volume".to_string(),
-                serde_json::json!("not-a-number"),
-            )]),
+            properties: HashMap::from([("volume".to_string(), serde_json::json!("not-a-number"))]),
         });
 
         let status = state.to_status();

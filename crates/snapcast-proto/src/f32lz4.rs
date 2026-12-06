@@ -140,7 +140,10 @@ mod tests {
     #[test]
     fn counter_nonce_layout_is_stable() {
         let nonce = make_counter_nonce(0x0102_0304_0506_0708);
-        assert_eq!(&nonce[..8], &[0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]);
+        assert_eq!(
+            &nonce[..8],
+            &[0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]
+        );
         assert_eq!(&nonce[8..], &[0, 0, 0, 0]);
     }
 

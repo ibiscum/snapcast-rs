@@ -41,8 +41,8 @@ impl ClientInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::base::ProtoError;
     use crate::DEFAULT_MAX_PAYLOAD_SIZE;
+    use crate::message::base::ProtoError;
 
     #[test]
     fn round_trip() {
@@ -83,7 +83,10 @@ mod tests {
         buf.extend_from_slice(&10u32.to_le_bytes());
         buf.extend_from_slice(b"{\"vol");
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(ClientInfo::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            ClientInfo::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]

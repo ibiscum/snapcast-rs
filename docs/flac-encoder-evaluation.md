@@ -1,28 +1,33 @@
 # FLAC encoder evaluation: pure Rust vs. vendored C
 
-**Status:** **Implemented, 2026-06-30.**
+**Status:** **Implemented, 2026-06-30.**  
+**Re-evaluated with `rusty_flac`: 2026-12-06 (feature-gated integration added).**
 `crates/snapcast-server/src/encoder/flac.rs` now encodes FLAC with `flacenc`
 (pure Rust). `libflac-sys`, CMake, and the C-toolchain build requirement are
 gone, and `snapcast-server` is now free of `unsafe` entirely. This document
 records why FLAC encoding *was* C, what changed on crates.io to make a
-pure-Rust move viable, and why `flacenc` was chosen.
+pure-Rust move viable, why `flacenc` was chosen, and where `rusty_flac`
+currently stands for this repository.
 
 ## TL;DR
 
-**Migrated to [`flacenc`](https://crates.io/crates/flacenc).** Both `flacenc`
-and
-[`oxideav-flac`](https://crates.io/crates/oxideav-flac) pass a real
-correctness spike — chunked streaming encode that decodes bit-exact via two
-independent decoders, including the partial-block edge case. `flacenc` wins
-on track record (4 years, 518K downloads, zero security advisories, a lean
-dependency footprint once slimmed) without giving up anything on API fit.
-`oxideav-flac` is a genuinely good, actively-developed fit too — its
-push/pull API arguably matches our use case even more naturally, and it's
-part of a serious multi-codec framework (the same `Encoder` trait is
-exercised across cinepak/h264/tta/magicyuv) — it's just earlier in its
-lifecycle (`0.0.x`, ~2.5 months old at evaluation time) than we'd want to
-depend on today. **Worth revisiting once it reaches a more established
-release.**
+**Migrated to [`flacenc`](https://crates.io/crates/flacenc).** The original
+decision (2026-06-30) was based on a real correctness spike where both
+`flacenc` and
+[`oxideav-flac`](https://crates.io/crates/oxideav-flac) passed chunked
+streaming encode/decode bit-exactly via two independent decoders, including
+the partial-block edge case. `flacenc` won on maturity and dependency
+footprint without giving up API fit.
+
+On 2026-12-06, we re-evaluated documentation-level crate landscape changes and
+added
+[`rusty_flac`](https://crates.io/crates/rusty_flac) to this write-up. It looks
+technically promising for a wider FLAC envelope (including 32-bit and high
+sample rates), now passes this repository's spike harness (same
+header-once/chunked-stream shape used for the other candidates), and is now
+available as an opt-in server codec backend (`rusty_flac`). The project
+decision still remains unchanged: **keep `flacenc` as the default** while
+using `rusty_flac` as the widening-path option.
 
 ## Why FLAC encoding was C (history)
 
@@ -58,8 +63,9 @@ assuming the landscape was still the same.
 
 | Crate | Downloads | Verdict |
 |---|---|---|
-| **`flacenc`** | 518K | ✅ Selected — see below |
-| **`oxideav-flac`** | 1.3K | ✅ Architecturally excellent fit, revisit later — see below |
+| **`flacenc`** | 1.06M | ✅ Selected — implemented in this repo |
+| **`rusty_flac`** | 8.7K | ✅ Passes in-repo spike; promising for wider format support |
+| **`oxideav-flac`** | 7.2K | ✅ Architecturally excellent fit, revisit later — see below |
 | `libflac-rs` | 52 | ❌ Ruled out — see below |
 | `flac-io` | 145 | ❌ Ruled out — see below |
 
@@ -82,7 +88,7 @@ re-encode-to-a-complete-file round-trip tool, by design. Its `encoder`
 module exposes zero public items beyond a single top-level `encode(&audio)
 -> Vec<u8>` — no lower-level escape hatch.
 
-## The two real candidates
+## The original two real candidates (2026-06-30)
 
 **`flacenc`** (Google, 2022–present): the convenience API
 (`encode_with_fixed_block_size`) is whole-buffer, same shape as
@@ -107,11 +113,35 @@ MD5) — matching exactly how our current `libflac-sys` header already works.
 persists on the encoder's own internal state across the whole session — one
 less invariant for an integration to track than `flacenc` requires.
 
+## Additional candidate added in re-evaluation: `rusty_flac` (2026-12-06)
+
+[`rusty_flac`](https://crates.io/crates/rusty_flac) was not available at the
+time of the original migration decision. Its published API and crate metadata
+make it interesting for this project's open question (32-bit and >96 kHz FLAC):
+
+- `Encoder::new(sample_rate, channels, bits_per_sample)` style API with
+  streaming push/finalize semantics.
+- 8/16/24/32-bit encode support claims and sample-rate coverage up to full
+  FLAC header range.
+- Very lean mandatory dependency surface (only optional `libm` at runtime;
+  dev dependencies excluded).
+
+Current caveats for this repository:
+
+- The performance/compression claims in its README are self-reported and were
+  not independently reproduced in this repo yet.
+- It has a much shorter public track record than `flacenc`.
+- It now passes this repo's streaming-wire compatibility spike (header-once +
+  chunked frame stream with independent decoder verification) and is
+  integrated as a feature-gated backend, but full real-path throughput
+  benchmarking versus `flacenc` is still pending.
+
 ## Spike: does it actually round-trip?
 
 The API shape isn't enough on its own — `flac-codec` *looked* usable too,
-right up until real decoders rejected its output. So before trusting either
-candidate, both were run through a harness that mimics the production input:
+right up until real decoders rejected its output. So before trusting the
+pure-Rust options, all tested candidates were run through a harness that
+mimics the production input:
 1152-frame blocks (`snapserver-rs`'s actual `FLAC_BLOCK_FRAMES`), 48 kHz /
 16-bit / stereo, header emitted once with placeholder stats, frame bytes
 concatenated per chunk — tested with both a block-aligned duration and one
@@ -122,26 +152,36 @@ reports packets emitted before and during flush separately. Bit-exact
 decoding after flush does not verify one packet per input chunk.
 
 Verified two independent ways: the **real C reference libFLAC** (`flac -t`,
-completely independent of both Rust candidates) and **`symphonia`** (the
-exact decoder `snapcast-client` already uses in production).
+completely independent of all three Rust candidates) and **`symphonia`**
+(independent Rust decoder used only for spike verification).
 
-| | `flac -t` (C reference) | `symphonia` (production's decoder) |
+| | `flac -t` (C reference) | `symphonia` (independent verifier) |
 |---|---|---|
 | **flacenc**, aligned | ✅ OK | ✅ bit-exact, 288,000/288,000 samples |
 | **flacenc**, partial-tail | ✅ OK | ✅ bit-exact, 288,480/288,480 samples |
 | **oxideav-flac**, aligned | ✅ OK | ✅ bit-exact, 288,000/288,000 samples |
 | **oxideav-flac**, partial-tail | ✅ OK | ✅ bit-exact, 288,480/288,480 samples |
+| **rusty_flac**, aligned | ✅ OK | ✅ bit-exact, 288,000/288,000 samples |
+| **rusty_flac**, partial-tail | ✅ OK | ✅ bit-exact, 288,480/288,480 samples |
 
-This directly disproves the failure mode that killed `flac-codec` — neither
-candidate leaks header bytes into the frame stream, confirmed by an
-independent decoder rather than internal self-consistency.
+This directly disproves the failure mode that killed `flac-codec` — none of
+the tested streaming candidates leak header bytes into the frame stream,
+confirmed by an independent decoder rather than internal self-consistency.
+
+Packet cadence from the spike run also matches each encoder's expected model:
+
+- `flacenc`: one packet per fed chunk (aligned: 125 + 0 on flush; partial:
+  126 + 0 on flush).
+- `oxideav-flac`: buffered packets with a flush tail (aligned: 35 + 1 on
+  flush; partial: 35 + 1 on flush).
+- `rusty_flac`: one packet per full block with final-tail flush behavior
+  (aligned: 125 + 0 on flush; partial: 125 + 1 on flush).
 
 Tool: [`tools/flac-encoder-spike`](../tools/flac-encoder-spike). Run it
 yourself with `cd tools/flac-encoder-spike && cargo run --release`.
 
 **Not yet tested by the spike:** sustained throughput/CPU cost under real
-load, other sample formats the project supports (24-bit), and actual
-integration into `snapcast-server`'s `Encoder` trait.
+load and broader real-path performance behavior under production load.
 
 ## Comparison: integration ergonomics
 
@@ -150,41 +190,40 @@ Against the real trait we'd implement
 `encode(&mut self, input: &AudioData) -> Result<EncodedChunk>` call per
 chunk, `header() -> &[u8]` borrowed from a stored field.
 
-| | `flacenc` | `oxideav-flac` |
-|---|---|---|
-| `header()` | Build once via `Stream::write`, cache as a field | Build once via `FLAC_MAGIC ++ extradata`, cache as a field — equally easy |
-| `encode()` per chunk | `FrameBuf::with_size` → `.fill_interleaved()` → `encode_fixed_size_frame()` → `frame.write()` | Build `AudioFrame` → `send_frame()` → drain `receive_packet()` loop |
-| Frame numbering | We own and increment it ourselves | Encoder owns it internally |
-| Tuning knobs | `config::Encoder`: stereo/subframe coding, block size, multithread — richer surface | `FlacEncoderOptions`: padding + a streamable-subset toggle — narrower today |
-| Per-chunk allocation | Yes (`FrameBuf`) | Yes (LE-byte `Vec`) — comparable; neither is zero-alloc out of the box |
+| | `flacenc` | `rusty_flac` | `oxideav-flac` |
+|---|---|---|---|
+| `header()` | Build once via `Stream::write`, cache as a field | Build once via `stream_info_placeholder().stream_header()`, cache as a field | Build once via `FLAC_MAGIC ++ extradata`, cache as a field |
+| `encode()` per chunk | `FrameBuf::with_size` → `.fill_interleaved()` → `encode_fixed_size_frame()` → `frame.write()` | `push_interleaved()` → `take_frames()`; final tail via `finish_frames()` | Build `AudioFrame` → `send_frame()` → drain `receive_packet()` loop |
+| Frame numbering | We own and increment it ourselves | Encoder owns internal frame sequence | Encoder owns it internally |
+| Tuning knobs | `config::Encoder`: stereo/subframe coding, block size, multithread | compression level + block size (plus other encoder knobs) | `FlacEncoderOptions`: compression level, padding, streamable-subset |
+| Per-chunk allocation | Yes (`FrameBuf`) | Yes (encoded frame `Vec<u8>` packets) | Yes (LE-byte `Vec`) |
 
-Roughly a wash. `oxideav-flac` tracks slightly less state on our side;
-`flacenc` has more tuning surface if we ever expose a compression-level
-knob.
+All three are workable from an API-fit perspective. `oxideav-flac` and
+`rusty_flac` both own more of the packetization state internally; `flacenc`
+gives us the most explicit low-level control and is already integrated in this
+repo.
 
 ## Comparison: maturity
 
-Checked with `cargo audit` against the actual locked versions, each
-crate's own test suite run directly, and the real (not assumed)
-dependency tree:
+Based on crate metadata and in-repo spike/testing evidence:
 
-| | `flacenc` | `oxideav-flac` |
-|---|---|---|
-| Downloads | 518K | 1.3K |
-| Track record | 4 years, Google-origin, published comparison report vs. the reference encoder | 2.5 months, actively developed (9 releases), part of a larger multi-codec framework |
-| Own test suite | 163 unit tests, all pass | 206 tests (incl. a dedicated `roundtrip.rs`), all pass |
-| API stability | `0.5.x` | `0.0.x` — semver says anything can break |
-| Security advisories | none | none |
-| MSRV | 1.65 | 1.80 — both well under our `1.100.1` |
-| Dependency footprint | With `default-features = false` (verified it still builds and the spike still passes): just `crc`/`heapless`/`md-5`/`num-traits` — no `crossbeam-channel`, no `serde` | `oxideav-core` + `oxideav-id3` pull `serde_json` + the full `syn`/`quote`/`proc-macro2` chain via `thiserror-impl` — heavier than slimmed `flacenc` |
+| | `flacenc` | `rusty_flac` | `oxideav-flac` |
+|---|---|---|---|
+| Downloads | 1.06M | 8.7K | 7.2K |
+| Track record | 4+ years, published comparison report vs. reference encoder | Newer (created 2026-08), fast release cadence | ~8 months, actively developed, part of multi-codec framework |
+| Own test suite | Mature suite; already exercised via this repo's spike & integration tests | Has its own tests/benchmarks and now passes this repo's spike | Passed this repo's spike and has dedicated roundtrip tests upstream |
+| API stability | `0.5.x` | `0.5.x` | `0.0.x` — semver says anything can break |
+| Security advisories | none known | none known | none known |
+| MSRV | Works under repo toolchain | crate metadata states Rust 1.85 | latest release metadata states Rust 1.95 (earlier releases used 1.80) |
+| Dependency footprint | With `default-features = false`: `crc`/`heapless`/`md-5`/`num-traits` | Very slim runtime deps (optional `libm`) | Pulls `oxideav-core` + `oxideav-id3`; heavier transitive graph than slimmed `flacenc` |
 
 ## Decision
 
-`flacenc` (with `default-features = false`). Both candidates are
+`flacenc` (with `default-features = false`) remains the selected default.
+For the original decision, both originally tested candidates were
 bitstream-verified correct, so this wasn't a correctness call — `flacenc`'s
-much longer track record, broader adoption, and leaner dependency footprint
-once slimmed make it the safer long-term dependency for an encoder this
-project's audio path relies on.
+longer track record, broader adoption, and lean dependency footprint made it
+the safer long-term dependency for this project's audio path.
 
 This isn't a rejection of `oxideav-flac` — its API is arguably the more
 natural fit for our streaming use case, it passed every test we threw at
@@ -193,6 +232,12 @@ simply earlier in its lifecycle than we'd want to depend on for this today.
 **Worth a second look once it reaches a more established release** (a
 `0.x` past the earliest `0.0` stage, a longer track record, broader
 adoption).
+
+This also is not a rejection of `rusty_flac`. It is now a validated option at
+the spike level and integrated as an opt-in backend in
+`snapcast-server`/`snapserver-rs` (`--codec rusty_flac` with feature
+`flac-rusty`). Default guidance remains: keep `flacenc` as default, and use
+`rusty_flac` when wider FLAC format support (32-bit and >96 kHz) is required.
 
 ## What the migration did
 

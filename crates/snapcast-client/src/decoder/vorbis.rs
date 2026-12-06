@@ -125,7 +125,12 @@ impl Decoder for VorbisDecoder {
             "decode"
         );
 
-        let packet = Packet::new(0, Timestamp::new(self.packet_id as i64), Duration::ZERO, data.as_slice());
+        let packet = Packet::new(
+            0,
+            Timestamp::new(self.packet_id as i64),
+            Duration::ZERO,
+            data.as_slice(),
+        );
         self.packet_id += 1;
 
         let decoded = match self.decoder.decode(&packet) {
@@ -162,8 +167,8 @@ pub fn create(header: &CodecHeader) -> Result<VorbisDecoder> {
 mod tests {
     use super::*;
     use symphonia::core::audio::{AudioBuffer, AudioSpec, Channels, GenericAudioBufferRef};
-    use symphonia::core::codecs::{CodecInfo, audio::AudioCodecParameters, audio::AudioDecoder};
     use symphonia::core::codecs::audio::FinalizeResult;
+    use symphonia::core::codecs::{CodecInfo, audio::AudioCodecParameters, audio::AudioDecoder};
     use symphonia::core::errors::{Error as SymphoniaError, Result as SymphoniaResult};
     use symphonia::core::packet::PacketRef;
 
@@ -197,7 +202,10 @@ mod tests {
             &self.params
         }
 
-        fn decode_ref(&mut self, _packet: &PacketRef<'_>) -> SymphoniaResult<GenericAudioBufferRef<'_>> {
+        fn decode_ref(
+            &mut self,
+            _packet: &PacketRef<'_>,
+        ) -> SymphoniaResult<GenericAudioBufferRef<'_>> {
             Err(SymphoniaError::DecodeError("forced decoder failure"))
         }
 

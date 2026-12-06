@@ -94,9 +94,9 @@ pub(crate) fn init(sink: &str, filter: &str) -> Result<()> {
                 .init();
         }
         s if s.starts_with("file:") => {
-            let path = &s[5..];
+            let path = s[5..].trim();
             anyhow::ensure!(
-                !path.trim().is_empty(),
+                !path.is_empty(),
                 "invalid log sink: file:<path> requires a non-empty path"
             );
             let file = std::fs::OpenOptions::new()
@@ -273,5 +273,29 @@ mod tests {
         let contents = contents.unwrap();
         assert_eq!(contents.matches("probe-info-event").count(), 2);
         assert!(!contents.contains('\x1b'));
+    }
+
+    #[test]
+    fn file_sink_trims_path_whitespace() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "snapclient-log-trim-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("client.log");
+        let sink = format!("file: {} ", path.display());
+        let output = run_probe(&sink, "*:info", None);
+        let contents = std::fs::read_to_string(&path);
+        let remove_file = std::fs::remove_file(&path);
+        let remove_dir = std::fs::remove_dir(&dir);
+        assert!(output.status.success(), "{output:?}");
+        remove_file.unwrap();
+        remove_dir.unwrap();
+        let contents = contents.unwrap();
+        assert!(contents.contains("probe-info-event"), "{contents}");
     }
 }

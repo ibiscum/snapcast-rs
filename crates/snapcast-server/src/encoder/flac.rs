@@ -104,9 +104,7 @@ impl FlacEncoder {
             );
         }
         if bits != 16 && bits != 24 {
-            bail!(
-                "FLAC encoder currently supports 16- or 24-bit PCM packing, got {bits}-bit"
-            );
+            bail!("FLAC encoder currently supports 16- or 24-bit PCM packing, got {bits}-bit");
         }
         if rate > 96_000 {
             bail!(

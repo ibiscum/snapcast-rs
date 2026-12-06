@@ -427,9 +427,11 @@ pub enum ServerCommand {
 fn default_codec() -> &'static str {
     #[cfg(feature = "flac")]
     return snapcast_proto::CODEC_FLAC;
-    #[cfg(all(feature = "f32lz4", not(feature = "flac")))]
+    #[cfg(all(feature = "flac-rusty", not(feature = "flac")))]
+    return encoder::CODEC_RUSTY_FLAC;
+    #[cfg(all(feature = "f32lz4", not(any(feature = "flac", feature = "flac-rusty"))))]
     return snapcast_proto::CODEC_F32LZ4;
-    #[cfg(not(any(feature = "flac", feature = "f32lz4")))]
+    #[cfg(not(any(feature = "flac", feature = "flac-rusty", feature = "f32lz4")))]
     return snapcast_proto::CODEC_PCM;
 }
 
@@ -781,17 +783,16 @@ impl SnapServer {
                 }
             } else {
                 let stream_codec = stream_cfg.codec.as_deref().unwrap_or(&self.config.codec);
-                let stream_format: snapcast_proto::SampleFormat = if let Some(ref sf_text) =
-                    stream_cfg.sample_format
-                {
-                    sf_text.parse().map_err(|e| {
-                        anyhow::anyhow!(
-                            "invalid sample_format '{sf_text}' for stream '{name}': {e}"
-                        )
-                    })?
-                } else {
-                    sample_format
-                };
+                let stream_format: snapcast_proto::SampleFormat =
+                    if let Some(ref sf_text) = stream_cfg.sample_format {
+                        sf_text.parse().map_err(|e| {
+                            anyhow::anyhow!(
+                                "invalid sample_format '{sf_text}' for stream '{name}': {e}"
+                            )
+                        })?
+                    } else {
+                        sample_format
+                    };
                 active_format = stream_format;
                 encoder::create(&encoder::EncoderConfig {
                     codec: stream_codec.to_string(),

@@ -104,11 +104,27 @@ fn run_backend(
     stop: watch::Receiver<()>,
 ) -> anyhow::Result<()> {
     match player_name {
-        "" | "cpal" => run_cpal(stream, time_provider, format, encoding, volume, soundcard, stop),
+        "" | "cpal" => run_cpal(
+            stream,
+            time_provider,
+            format,
+            encoding,
+            volume,
+            soundcard,
+            stop,
+        ),
         "alsa" => {
             #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
             {
-                run_alsa(stream, time_provider, format, encoding, volume, soundcard, stop)
+                run_alsa(
+                    stream,
+                    time_provider,
+                    format,
+                    encoding,
+                    volume,
+                    soundcard,
+                    stop,
+                )
             }
             #[cfg(not(all(target_os = "linux", feature = "alsa-backend")))]
             {
@@ -403,7 +419,8 @@ fn run_alsa(
             output_rate = device_rate,
             "Resampling audio"
         );
-        let device_format = snapcast_proto::SampleFormat::new(device_rate, 32, device_channels as u16);
+        let device_format =
+            snapcast_proto::SampleFormat::new(device_rate, 32, device_channels as u16);
         PlaybackResampler::new(format, device_format, encoding)?
     } else {
         None
@@ -474,7 +491,12 @@ fn run_alsa(
                             period_frames as u32,
                         );
                         drop(s);
-                        write_samples_to_output(&mut output, &pcm_buf, current_format, current_encoding);
+                        write_samples_to_output(
+                            &mut output,
+                            &pcm_buf,
+                            current_format,
+                            current_encoding,
+                        );
                     }
                 }
                 #[cfg(not(feature = "resampler"))]
@@ -491,7 +513,12 @@ fn run_alsa(
                             period_frames as u32,
                         );
                         drop(s);
-                        write_samples_to_output(&mut output, &pcm_buf, current_format, current_encoding);
+                        write_samples_to_output(
+                            &mut output,
+                            &pcm_buf,
+                            current_format,
+                            current_encoding,
+                        );
                     }
                 }
 
@@ -634,8 +661,7 @@ fn write_samples_to_output(
 ) {
     #[inline]
     fn normalize_signed(sample: i32, positive_max: i32) -> f32 {
-        ((sample as f64) / (positive_max as f64))
-            .clamp(-1.0, 1.0) as f32
+        ((sample as f64) / (positive_max as f64)).clamp(-1.0, 1.0) as f32
     }
 
     output.fill(0.0);
@@ -675,7 +701,7 @@ fn write_samples_to_output(
                     .enumerate()
                 {
                     output[i] = normalize_signed(
-                        i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                        pcm24_from_padded_le_bytes(*chunk),
                         snapcast_proto::PCM_24BIT_MAX as i32,
                     );
                 }
@@ -697,6 +723,12 @@ fn write_samples_to_output(
             _ => output.fill(0.0),
         },
     }
+}
+
+#[inline]
+fn pcm24_from_padded_le_bytes(sample: [u8; 4]) -> i32 {
+    let packed = i32::from_le_bytes([sample[0], sample[1], sample[2], 0]);
+    (packed << 8) >> 8
 }
 
 #[cfg(test)]
@@ -913,6 +945,25 @@ mod tests {
     }
 
     #[test]
+    fn pcm24_conversion_ignores_noisy_padded_byte() {
+        let fmt24 = snapcast_proto::SampleFormat::new(48_000, 24, 2);
+        let clean: Vec<u8> = vec![
+            0x11, 0x22, 0x33, 0x00, // sample 1
+            0xAA, 0xBB, 0xCC, 0x00, // sample 2
+        ];
+        let noisy: Vec<u8> = vec![
+            0x11, 0x22, 0x33, 0x7F, // noisy pad
+            0xAA, 0xBB, 0xCC, 0x80, // noisy pad
+        ];
+
+        let mut out_clean = [0.0; 2];
+        let mut out_noisy = [0.0; 2];
+        write_samples_to_output(&mut out_clean, &clean, fmt24, SampleEncoding::PcmInt);
+        write_samples_to_output(&mut out_noisy, &noisy, fmt24, SampleEncoding::PcmInt);
+        assert_eq!(out_clean, out_noisy);
+    }
+
+    #[test]
     fn parse_soundcard_selector_supports_default_index_and_name() {
         assert_eq!(
             parse_soundcard_selector("default").unwrap(),
@@ -938,7 +989,9 @@ mod tests {
 
     #[test]
     fn soundcard_index_out_of_range_error_shape() {
-        let err = select_device_by_index(["d0", "d1"], 4).unwrap_err().to_string();
+        let err = select_device_by_index(["d0", "d1"], 4)
+            .unwrap_err()
+            .to_string();
         assert_eq!(err, "no output device at index 4");
     }
 
@@ -954,7 +1007,9 @@ mod tests {
     #[test]
     fn unknown_backend_is_rejected() {
         let (_tx, stop) = watch::channel(());
-        let stream = Arc::new(Mutex::new(Stream::new(snapcast_proto::SampleFormat::default())));
+        let stream = Arc::new(Mutex::new(Stream::new(
+            snapcast_proto::SampleFormat::default(),
+        )));
         let tp = Arc::new(Mutex::new(TimeProvider::new()));
         let volume = VolumeState::new();
         let err = run_backend(
@@ -975,7 +1030,9 @@ mod tests {
     #[test]
     fn alsa_backend_requires_feature_and_linux() {
         let (_tx, stop) = watch::channel(());
-        let stream = Arc::new(Mutex::new(Stream::new(snapcast_proto::SampleFormat::default())));
+        let stream = Arc::new(Mutex::new(Stream::new(
+            snapcast_proto::SampleFormat::default(),
+        )));
         let tp = Arc::new(Mutex::new(TimeProvider::new()));
         let volume = VolumeState::new();
         let err = run_backend(

@@ -183,7 +183,9 @@ snapserver-rs [OPTIONS]
 
 - `--codec <CODEC>`
   - Default codec.
-  - Supported values include: `f32lz4`, `f32lz4e`, `pcm`, `flac`, `opus`, `ogg`.
+  - Supported values include: `f32lz4`, `f32lz4e`, `pcm`, `flac`, `rusty_flac`, `opus`, `ogg`.
+  - `rusty_flac` is available only when built with feature `flac-rusty`; on
+    the wire this still advertises codec `flac` to clients.
 
 - `--sampleformat <SAMPLEFORMAT>`
   - Default sample format (`<rate>:<bits>:<channels>`).
@@ -283,13 +285,14 @@ tcp://0.0.0.0:4953?name=TcpIn&sampleformat=48000:16:2
 - Query params:
   - `devicename` default `Snapcast`
   - `bitrate` default `320`
-  - `username`
-  - `password`
+  - `username` (must be provided together with `password`)
+  - `password` (must be provided together with `username`)
   - `cache`
   - `volume` default `100`
   - `normalize` `true|false` (case-insensitive) default `false`
   - `autoplay` `true|false` (case-insensitive) default `false`
   - Invalid boolean values are rejected.
+  - Partial credentials are rejected.
 - Example:
 
 ```text

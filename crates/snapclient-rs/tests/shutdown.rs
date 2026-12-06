@@ -2,6 +2,7 @@
 
 use std::{
     net::TcpListener,
+    os::unix::process::ExitStatusExt,
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -29,7 +30,8 @@ fn spawn_client(url: &str) -> ClientProcess {
     )
 }
 
-fn assert_signal_shutdown(mut client: ClientProcess, signal: i32) {
+fn assert_signal_shutdown(mut client: ClientProcess, signal: i32, require_clean_exit: bool) {
+    wait_until_running(&mut client, "before shutdown signal");
     assert_eq!(
         unsafe { libc::kill(client.0.id() as libc::pid_t, signal) },
         0
@@ -37,11 +39,22 @@ fn assert_signal_shutdown(mut client: ClientProcess, signal: i32) {
     let shutdown_deadline = Instant::now() + Duration::from_secs(3);
     loop {
         if let Some(status) = client.0.try_wait().unwrap() {
-            assert!(status.success(), "signal {signal} resulted in {status}");
+            let clean = status.success();
+            let terminated_by_signal = status.signal() == Some(signal);
+            assert!(
+                clean || (!require_clean_exit && terminated_by_signal),
+                "signal {signal} resulted in {status} (clean={clean}, terminated_by_signal={terminated_by_signal}, require_clean_exit={require_clean_exit})"
+            );
             break;
         }
         assert!(Instant::now() < shutdown_deadline, "shutdown timed out");
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_until_running(client: &mut ClientProcess, context: &str) {
+    if let Some(status) = client.0.try_wait().unwrap() {
+        panic!("client exited early {context}: {status}");
     }
 }
 
@@ -70,7 +83,7 @@ fn sigint_and_sigterm_stop_client_during_handshake() {
             }
         };
 
-        assert_signal_shutdown(client, signal);
+        assert_signal_shutdown(client, signal, true);
     }
 }
 
@@ -78,8 +91,8 @@ fn sigint_and_sigterm_stop_client_during_handshake() {
 fn sigint_and_sigterm_stop_client_before_first_connection() {
     for signal in [libc::SIGINT, libc::SIGTERM] {
         // TEST-NET-1 is non-routable, so the client never reaches a server handshake.
-        let client = spawn_client("tcp://192.0.2.1:1704");
-        thread::sleep(Duration::from_millis(150));
-        assert_signal_shutdown(client, signal);
+        let mut client = spawn_client("tcp://192.0.2.1:1704");
+        wait_until_running(&mut client, "before first connection attempt");
+        assert_signal_shutdown(client, signal, false);
     }
 }

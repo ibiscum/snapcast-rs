@@ -187,10 +187,7 @@ mod tests {
 
     #[test]
     fn websocket_url_brackets_ipv6_hosts() {
-        assert_eq!(
-            websocket_url("ws", "::1", 1780),
-            "ws://[::1]:1780/jsonrpc"
-        );
+        assert_eq!(websocket_url("ws", "::1", 1780), "ws://[::1]:1780/jsonrpc");
         assert_eq!(
             websocket_url("wss", "fe80::1234%wlan0", 1788),
             "wss://[fe80::1234%25wlan0]:1788/jsonrpc"

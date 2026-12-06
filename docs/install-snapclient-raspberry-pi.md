@@ -55,3 +55,42 @@ mkdir -p .cargo
 cargo vendor vendor > .cargo/config.toml
 tar czf snapcast-rs-src-vendored.tar.gz --exclude .git --exclude target .
 ```
+
+## Start with a known-good Raspberry Pi command
+
+List output devices once:
+
+```bash
+snapclient-rs --player alsa --list
+```
+
+Then start with ALSA backend, pinned device, and conservative latency:
+
+```bash
+snapclient-rs \
+  --player alsa \
+  --soundcard "default" \
+  --latency 120 \
+  --logfilter "*:info,snapcast_client::stream:debug,snapclient_rs::player:debug" \
+  "tcp://<snapserver-host>:1704"
+```
+
+If your build does not include `alsa-backend`, use:
+
+```bash
+snapclient-rs \
+  --player cpal \
+  --soundcard "default" \
+  --latency 120 \
+  --logfilter "*:info,snapcast_client::stream:debug,snapclient_rs::player:debug" \
+  "tcp://<snapserver-host>:1704"
+```
+
+## 8) Tune latency in 2–3 steps
+
+1. **Baseline**: run with `--latency 120` for 10–15 minutes.
+2. **If underruns remain** (`buffer underrun or overrun`): increase to `--latency 180`.
+3. **If stable at 180**: try lowering to `--latency 150` (or `120`) and keep the
+   lowest value that stays clean in logs.
+
+Keep `--soundcard` fixed while tuning so only latency changes between runs.

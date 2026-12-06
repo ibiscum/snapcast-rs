@@ -104,7 +104,12 @@ pub(crate) fn parse_config_file(path: &str) -> Result<BinaryConfig> {
     }
 
     if let Some(s) = ini.section(Some("stream")) {
-        let sources: Vec<String> = s.get_all("source").map(String::from).collect();
+        let sources: Vec<String> = s
+            .get_all("source")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(String::from)
+            .collect();
         if !sources.is_empty() {
             config.sources = sources;
         }
@@ -134,7 +139,11 @@ fn get_u16<F: FnOnce(u16)>(section: &ini::Properties, key: &str, f: F) {
     if let Some(raw) = section.get(key) {
         match raw.parse() {
             Ok(v) => f(v),
-            Err(_) => tracing::warn!(key, value = raw, "invalid u16 config value, keeping default"),
+            Err(_) => tracing::warn!(
+                key,
+                value = raw,
+                "invalid u16 config value, keeping default"
+            ),
         }
     }
 }
@@ -143,7 +152,11 @@ fn get_u32<F: FnOnce(u32)>(section: &ini::Properties, key: &str, f: F) {
     if let Some(raw) = section.get(key) {
         match raw.parse() {
             Ok(v) => f(v),
-            Err(_) => tracing::warn!(key, value = raw, "invalid u32 config value, keeping default"),
+            Err(_) => tracing::warn!(
+                key,
+                value = raw,
+                "invalid u32 config value, keeping default"
+            ),
         }
     }
 }
@@ -153,7 +166,11 @@ fn get_bool<F: FnOnce(bool)>(section: &ini::Properties, key: &str, f: F) {
         match raw.trim().to_ascii_lowercase().as_str() {
             "true" | "yes" | "on" | "1" => f(true),
             "false" | "no" | "off" | "0" => f(false),
-            _ => tracing::warn!(key, value = raw, "invalid bool config value, keeping default"),
+            _ => tracing::warn!(
+                key,
+                value = raw,
+                "invalid bool config value, keeping default"
+            ),
         }
     }
 }
@@ -430,6 +447,23 @@ mod tests {
     fn multiple_sources_are_collected_in_order() {
         let config =
             config_from("[stream]\nsource = pipe:///tmp/a?name=a\nsource = pipe:///tmp/b?name=b\n");
+        assert_eq!(
+            config.sources,
+            vec!["pipe:///tmp/a?name=a", "pipe:///tmp/b?name=b"]
+        );
+    }
+
+    #[test]
+    fn blank_source_entries_do_not_override_defaults() {
+        let config = config_from("[stream]\nsource =   \nsource =\n");
+        assert_eq!(config.sources, default_sources());
+    }
+
+    #[test]
+    fn source_entries_are_trimmed_and_empty_ones_ignored() {
+        let config = config_from(
+            "[stream]\nsource =   pipe:///tmp/a?name=a   \nsource =   \nsource = pipe:///tmp/b?name=b\n",
+        );
         assert_eq!(
             config.sources,
             vec!["pipe:///tmp/a?name=a", "pipe:///tmp/b?name=b"]

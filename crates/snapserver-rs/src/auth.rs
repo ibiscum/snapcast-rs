@@ -49,9 +49,7 @@ pub fn validate_bearer(config: &AuthConfig, header: Option<&str>) -> Result<Stri
         return Ok("anonymous".into());
     }
     let header = header.ok_or_else(|| anyhow::anyhow!("missing Authorization header"))?;
-    let token = header
-        .strip_prefix("Bearer ")
-        .ok_or_else(|| anyhow::anyhow!("invalid Authorization header: expected 'Bearer <token>'"))?;
+    let token = parse_bearer_token(header)?;
     validate_token(config, token)
 }
 
@@ -82,8 +80,7 @@ pub fn validate_token(config: &AuthConfig, token: &str) -> Result<String> {
         anyhow::bail!("cannot validate token: auth secret is not configured");
     }
     let decoding_key = DecodingKey::from_secret(config.secret.as_bytes())?;
-    let data = decode::<Claims>(token, &decoding_key, &Validation::default())
-    .map_err(|e| {
+    let data = decode::<Claims>(token, &decoding_key, &Validation::default()).map_err(|e| {
         tracing::warn!(error = %e, "auth token validation failed");
         e
     })?;
@@ -92,6 +89,20 @@ pub fn validate_token(config: &AuthConfig, token: &str) -> Result<String> {
 
 fn is_secret_missing(secret: &str) -> bool {
     secret.trim().is_empty()
+}
+
+fn parse_bearer_token(header: &str) -> Result<&str> {
+    let mut parts = header.split_whitespace();
+    let scheme = parts.next().ok_or_else(|| {
+        anyhow::anyhow!("invalid Authorization header: expected 'Bearer <token>'")
+    })?;
+    let token = parts.next().ok_or_else(|| {
+        anyhow::anyhow!("invalid Authorization header: expected 'Bearer <token>'")
+    })?;
+    if !scheme.eq_ignore_ascii_case("bearer") || parts.next().is_some() {
+        anyhow::bail!("invalid Authorization header: expected 'Bearer <token>'");
+    }
+    Ok(token)
 }
 
 #[cfg(test)]
@@ -197,9 +208,10 @@ mod tests {
             secret: "test-secret-must-be-32-bytes-long".into(),
         };
         let err = validate_bearer(&config, Some("Basic abc")).unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("invalid Authorization header: expected 'Bearer <token>'"));
+        assert!(
+            err.to_string()
+                .contains("invalid Authorization header: expected 'Bearer <token>'")
+        );
     }
 
     #[test]
@@ -211,5 +223,35 @@ mod tests {
         let token = generate_token(&config, "user1").unwrap();
         let subject = validate_bearer(&config, Some(&format!("Bearer {token}"))).unwrap();
         assert_eq!(subject, "user1");
+    }
+
+    #[test]
+    fn validate_bearer_accepts_case_insensitive_scheme_and_extra_spaces() {
+        let config = AuthConfig {
+            enabled: true,
+            secret: "test-secret-must-be-32-bytes-long".into(),
+        };
+        let token = generate_token(&config, "user1").unwrap();
+        let subject = validate_bearer(&config, Some(&format!("bearer   {token}"))).unwrap();
+        assert_eq!(subject, "user1");
+    }
+
+    #[test]
+    fn validate_bearer_rejects_missing_or_extra_parts() {
+        let config = AuthConfig {
+            enabled: true,
+            secret: "test-secret-must-be-32-bytes-long".into(),
+        };
+        let err = validate_bearer(&config, Some("Bearer")).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("invalid Authorization header: expected 'Bearer <token>'")
+        );
+
+        let err = validate_bearer(&config, Some("Bearer one two")).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("invalid Authorization header: expected 'Bearer <token>'")
+        );
     }
 }

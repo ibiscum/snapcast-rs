@@ -49,10 +49,7 @@ fn main() -> anyhow::Result<()> {
         "snapclient-rs starting"
     );
 
-    let mixer_str = mixer_spec(
-        settings.player.mixer.mode,
-        &settings.player.mixer.parameter,
-    );
+    let mixer_str = mixer_spec(settings.player.mixer.mode, &settings.player.mixer.parameter);
     let (mixer, volume_state) = mixer::Mixer::from_str(&mixer_str);
     let mixer = std::sync::Arc::new(mixer);
 
@@ -246,10 +243,8 @@ fn list_devices(player: &str) -> anyhow::Result<()> {
 
     #[cfg(target_os = "linux")]
     {
-        if !matches!(player_name, "" | "cpal" | "alsa") {
-            println!(
-                "Unknown player '{player_name}', listing CPAL output devices on Linux instead:\n"
-            );
+        if let Some(message) = linux_device_listing_notice(player_name) {
+            println!("{message}\n");
         }
         list_devices_linux()
     }
@@ -277,6 +272,20 @@ fn player_backend_for_listing(player: &str) -> &str {
         .trim()
         .split_once(':')
         .map_or_else(|| player.trim(), |(name, _)| name.trim())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_device_listing_notice(player_name: &str) -> Option<String> {
+    match player_name {
+        "" | "cpal" => None,
+        "alsa" => Some(
+            "ALSA device listing is not implemented in snapclient-rs yet; listing CPAL output devices on Linux instead:"
+                .to_string(),
+        ),
+        other => Some(format!(
+            "Unknown player '{other}', listing CPAL output devices on Linux instead:"
+        )),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -354,7 +363,9 @@ fn mixer_spec(mode: snapcast_client::config::MixerMode, parameter: &str) -> Stri
         snapcast_client::config::MixerMode::Hardware => format!("hardware:{parameter}"),
         snapcast_client::config::MixerMode::None => "none".to_string(),
         snapcast_client::config::MixerMode::Script => {
-            tracing::warn!("Script mixer mode is not implemented in snapclient-rs, falling back to software");
+            tracing::warn!(
+                "Script mixer mode is not implemented in snapclient-rs, falling back to software"
+            );
             "software".to_string()
         }
     }
@@ -523,7 +534,10 @@ mod tests {
             mixer_spec(snapcast_client::config::MixerMode::Hardware, "hw:0"),
             "hardware:hw:0"
         );
-        assert_eq!(mixer_spec(snapcast_client::config::MixerMode::None, ""), "none");
+        assert_eq!(
+            mixer_spec(snapcast_client::config::MixerMode::None, ""),
+            "none"
+        );
     }
 
     #[test]
@@ -549,7 +563,24 @@ mod tests {
         assert_eq!(player_backend_for_listing("cpal"), "cpal");
         assert_eq!(player_backend_for_listing(" cpal "), "cpal");
         assert_eq!(player_backend_for_listing("alsa:device=hw:0"), "alsa");
-        assert_eq!(player_backend_for_listing(" coreaudio:default "), "coreaudio");
+        assert_eq!(
+            player_backend_for_listing(" coreaudio:default "),
+            "coreaudio"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_device_listing_notice_reports_fallback_reasons_consistently() {
+        assert_eq!(linux_device_listing_notice(""), None);
+        assert_eq!(linux_device_listing_notice("cpal"), None);
+        assert_eq!(
+            linux_device_listing_notice("alsa"),
+            Some("ALSA device listing is not implemented in snapclient-rs yet; listing CPAL output devices on Linux instead:".to_string())
+        );
+        let unknown = linux_device_listing_notice("coreaudio").unwrap();
+        assert!(unknown.contains("Unknown player 'coreaudio'"));
+        assert!(unknown.contains("listing CPAL output devices on Linux instead"));
     }
 
     #[cfg(feature = "mdns")]

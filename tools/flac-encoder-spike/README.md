@@ -7,7 +7,8 @@ separate Cargo workspace so it's invisible to the parent build and CI).
 It answers one question: when fed PCM in the same 1152-frame blocks
 snapserver-rs's FLAC encoder actually uses, with the header emitted once up
 front (matching a live, never-ending stream), do candidate pure-Rust FLAC
-encoders produce bitstreams that actually decode correctly?
+encoders (`flacenc`, `oxideav-flac`, and `rusty_flac`) produce bitstreams
+that actually decode correctly?
 
 Runs both aligned and partial-tail inputs (alignment refers to the
 1,152-frame input chunks). It reports packets before and during flush, and

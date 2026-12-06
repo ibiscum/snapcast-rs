@@ -169,7 +169,10 @@ mod tests {
         buf.extend_from_slice(&20u32.to_le_bytes());
         buf.extend_from_slice(b"{\"MAC\":\"");
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(Hello::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            Hello::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]

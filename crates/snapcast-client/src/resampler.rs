@@ -162,9 +162,9 @@ impl Resampler {
         let in_adapter = InterleavedSlice::new(&self.input_scratch, self.channels, in_frames)?;
         let mut out_adapter =
             InterleavedSlice::new_mut(&mut self.output_scratch, self.channels, out_frames_cap)?;
-        let (_, out_frames) = self
-            .resampler
-            .process_into_buffer(&in_adapter, &mut out_adapter, None)?;
+        let (_, out_frames) =
+            self.resampler
+                .process_into_buffer(&in_adapter, &mut out_adapter, None)?;
         let out_samples = out_frames * self.channels;
 
         data.clear();
@@ -218,7 +218,10 @@ impl SpscResamplerBridge {
         let input_block_bytes = inner.input_frames() * input_frame_size;
         let output_block_bytes_cap = inner.output_frames() * output_frame_size;
 
-        ensure!(input_capacity_frames > 0, "input ring capacity must be > 0 frames");
+        ensure!(
+            input_capacity_frames > 0,
+            "input ring capacity must be > 0 frames"
+        );
         ensure!(
             output_capacity_frames > 0,
             "output ring capacity must be > 0 frames"
@@ -295,11 +298,12 @@ impl SpscResamplerBridge {
             .output_consumer
             .pop_partial_slice(&mut self.pop_block[..byte_count]);
         let popped_samples = popped.len() / 4;
-        for (dst, src) in out
-            .iter_mut()
-            .take(popped_samples)
-            .zip(self.pop_block[..popped_samples * 4].as_chunks::<4>().0.iter())
-        {
+        for (dst, src) in out.iter_mut().take(popped_samples).zip(
+            self.pop_block[..popped_samples * 4]
+                .as_chunks::<4>()
+                .0
+                .iter(),
+        ) {
             *dst = f32::from_le_bytes(*src);
         }
         popped_samples
@@ -618,6 +622,9 @@ mod tests {
         )
         .err()
         .expect("insufficient ring capacity must fail");
-        assert!(err.to_string().contains("must hold at least one full resampler block"));
+        assert!(
+            err.to_string()
+                .contains("must hold at least one full resampler block")
+        );
     }
 }

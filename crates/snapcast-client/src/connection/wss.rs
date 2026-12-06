@@ -3,8 +3,8 @@
 //! Frame send/receive is shared with the plain-WS transport (see [`super::ws`]);
 //! only connection establishment (the TLS handshake) differs here.
 
-use std::sync::Arc;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use rustls::ClientConfig;
@@ -79,7 +79,10 @@ impl WssConnection {
         }
         if let Some(path) = &self.config.server_certificate {
             let certs = load_certificates(path).with_context(|| {
-                format!("failed to load server CA certificate from {}", path.display())
+                format!(
+                    "failed to load server CA certificate from {}",
+                    path.display()
+                )
             })?;
             anyhow::ensure!(
                 !certs.is_empty(),
@@ -99,7 +102,10 @@ impl WssConnection {
                     bail!("encrypted private keys are not supported for WSS client auth yet");
                 }
                 let cert_chain = load_certificates(cert).with_context(|| {
-                    format!("failed to load client certificate chain from {}", cert.display())
+                    format!(
+                        "failed to load client certificate chain from {}",
+                        cert.display()
+                    )
                 })?;
                 anyhow::ensure!(
                     !cert_chain.is_empty(),
@@ -219,11 +225,13 @@ mod tests {
                 ..WssConfig::default()
             },
         );
-        assert!(only_cert
-            .build_tls_config()
-            .unwrap_err()
-            .to_string()
-            .contains("both --cert and --cert-key are required"));
+        assert!(
+            only_cert
+                .build_tls_config()
+                .unwrap_err()
+                .to_string()
+                .contains("both --cert and --cert-key are required")
+        );
         let only_key = WssConnection::new(
             "example.invalid",
             1788,
@@ -232,11 +240,13 @@ mod tests {
                 ..WssConfig::default()
             },
         );
-        assert!(only_key
-            .build_tls_config()
-            .unwrap_err()
-            .to_string()
-            .contains("both --cert and --cert-key are required"));
+        assert!(
+            only_key
+                .build_tls_config()
+                .unwrap_err()
+                .to_string()
+                .contains("both --cert and --cert-key are required")
+        );
     }
 
     #[test]

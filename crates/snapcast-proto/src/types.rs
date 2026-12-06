@@ -138,10 +138,7 @@ mod tests {
     #[test]
     fn timeval_add_normalizes_negative_microseconds() {
         let a = Timeval { sec: 1, usec: 100 };
-        let b = Timeval {
-            sec: 0,
-            usec: -200,
-        };
+        let b = Timeval { sec: 0, usec: -200 };
         assert_eq!(
             a + b,
             Timeval {

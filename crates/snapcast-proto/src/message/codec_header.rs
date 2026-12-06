@@ -141,7 +141,10 @@ mod tests {
         buf.extend_from_slice(&4u32.to_le_bytes());
         buf.extend_from_slice(b"pc");
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(CodecHeader::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            CodecHeader::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]
@@ -166,7 +169,10 @@ mod tests {
         buf.extend_from_slice(&5u32.to_le_bytes());
         buf.extend_from_slice(&[0xAA, 0xBB]);
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(CodecHeader::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            CodecHeader::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]
@@ -209,7 +215,10 @@ mod tests {
         let mut buf = Vec::new();
         buf.extend_from_slice(&DEFAULT_MAX_PAYLOAD_SIZE.to_le_bytes());
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(CodecHeader::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            CodecHeader::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]
@@ -220,6 +229,9 @@ mod tests {
         buf.extend_from_slice(b"pcm");
         buf.extend_from_slice(&DEFAULT_MAX_PAYLOAD_SIZE.to_le_bytes());
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(CodecHeader::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            CodecHeader::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 }

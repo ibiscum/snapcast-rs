@@ -4,6 +4,8 @@
 pub mod f32lz4;
 #[cfg(feature = "flac")]
 pub mod flac;
+#[cfg(feature = "flac-rusty")]
+pub mod flac_rusty;
 #[cfg(feature = "opus")]
 pub mod opus;
 pub mod pcm;
@@ -14,6 +16,9 @@ use anyhow::{Result, bail};
 use snapcast_proto::SampleFormat;
 
 use crate::AudioData;
+
+/// Codec name to force the `rusty_flac` backend when both FLAC backends are compiled.
+pub(crate) const CODEC_RUSTY_FLAC: &str = "rusty_flac";
 
 /// Result of encoding an audio chunk.
 pub(crate) struct EncodedChunk {
@@ -62,8 +67,18 @@ pub(crate) fn create(config: &EncoderConfig) -> Result<Box<dyn Encoder>> {
     let format = *format;
     match codec.as_str() {
         snapcast_proto::CODEC_PCM => Ok(Box::new(pcm::PcmEncoder::new(format)?)),
-        #[cfg(feature = "flac")]
+        #[cfg(all(feature = "flac", not(feature = "flac-rusty")))]
         snapcast_proto::CODEC_FLAC => Ok(Box::new(flac::FlacEncoder::new(format, options)?)),
+        #[cfg(all(feature = "flac-rusty", not(feature = "flac")))]
+        snapcast_proto::CODEC_FLAC => Ok(Box::new(flac_rusty::FlacRustyEncoder::new(
+            format, options,
+        )?)),
+        #[cfg(all(feature = "flac", feature = "flac-rusty"))]
+        snapcast_proto::CODEC_FLAC => Ok(Box::new(flac::FlacEncoder::new(format, options)?)),
+        #[cfg(feature = "flac-rusty")]
+        CODEC_RUSTY_FLAC => Ok(Box::new(flac_rusty::FlacRustyEncoder::new(
+            format, options,
+        )?)),
         #[cfg(feature = "opus")]
         snapcast_proto::CODEC_OPUS => Ok(Box::new(opus::OpusEncoder::new(format, options)?)),
         #[cfg(feature = "vorbis")]
@@ -135,8 +150,7 @@ pub(crate) fn pcm_to_f32(pcm: &[u8], bits: u16) -> Result<Vec<f32>> {
             .iter()
             .map(|c| {
                 let sign = if c[2] & 0x80 != 0 { 0xFF } else { 0x00 };
-                i32::from_le_bytes([c[0], c[1], c[2], sign]) as f32
-                    / snapcast_proto::PCM_24BIT_MAX
+                i32::from_le_bytes([c[0], c[1], c[2], sign]) as f32 / snapcast_proto::PCM_24BIT_MAX
             })
             .collect(),
         32 => pcm
@@ -169,6 +183,21 @@ mod tests {
         assert_eq!(&enc.header()[..4], b"RIFF");
     }
 
+    #[cfg(feature = "flac-rusty")]
+    #[test]
+    fn create_rusty_flac_codec_encoder_from_config() {
+        let cfg = EncoderConfig {
+            codec: CODEC_RUSTY_FLAC.to_string(),
+            format: SampleFormat::new(48_000, 16, 2),
+            options: String::new(),
+            #[cfg(feature = "encryption")]
+            encryption_psk: None,
+        };
+        let enc = create(&cfg).expect("rusty_flac encoder should be created");
+        assert_eq!(enc.name(), snapcast_proto::CODEC_FLAC);
+        assert_eq!(&enc.header()[..4], b"fLaC");
+    }
+
     #[test]
     fn create_rejects_unknown_codec() {
         let cfg = EncoderConfig {
@@ -181,6 +210,23 @@ mod tests {
         let err = match create(&cfg) {
             Ok(_) => panic!("unknown codec must fail"),
             Err(e) => e,
+        };
+        assert!(err.to_string().contains("unsupported codec"));
+    }
+
+    #[cfg(feature = "flac-rusty")]
+    #[test]
+    fn create_rejects_removed_flac_rusty_alias() {
+        let cfg = EncoderConfig {
+            codec: "flac-rusty".to_string(),
+            format: SampleFormat::new(48_000, 16, 2),
+            options: String::new(),
+            #[cfg(feature = "encryption")]
+            encryption_psk: None,
+        };
+        let err = match create(&cfg) {
+            Ok(_) => panic!("removed alias must be rejected"),
+            Err(err) => err,
         };
         assert!(err.to_string().contains("unsupported codec"));
     }

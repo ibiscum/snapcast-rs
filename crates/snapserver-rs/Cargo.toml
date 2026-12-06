@@ -31,6 +31,7 @@ astro-dnssd = { version = "0.3", optional = true }
 [features]
 default = ["snapcast-server/default", "mdns"]
 flac = ["snapcast-server/flac"]
+flac-rusty = ["snapcast-server/flac-rusty"]
 opus = ["snapcast-server/opus"]
 vorbis = ["snapcast-server/vorbis"]
 f32lz4 = ["snapcast-server/f32lz4"]

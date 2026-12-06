@@ -141,8 +141,13 @@ impl Cli {
                     };
                     server.host = match legacy_host {
                         Some(host) => {
-                            anyhow::ensure!(!host.trim().is_empty(), "--host must not be empty");
-                            host
+                            let trimmed = host.trim();
+                            anyhow::ensure!(!trimmed.is_empty(), "--host must not be empty");
+                            anyhow::ensure!(
+                                !host.contains(char::is_whitespace),
+                                "--host must not contain whitespace"
+                            );
+                            trimmed.to_string()
                         }
                         None => {
                             #[cfg(feature = "mdns")]
@@ -162,14 +167,16 @@ impl Cli {
                     }
                     server
                 } else {
-                #[cfg(feature = "mdns")]
-                {
-                    default_server_settings()
-                }
-                #[cfg(not(feature = "mdns"))]
-                {
-                    bail!("Snapserver URL not configured and mDNS is not enabled; pass URL like tcp://host:1704");
-                }
+                    #[cfg(feature = "mdns")]
+                    {
+                        default_server_settings()
+                    }
+                    #[cfg(not(feature = "mdns"))]
+                    {
+                        bail!(
+                            "Snapserver URL not configured and mDNS is not enabled; pass URL like tcp://host:1704"
+                        );
+                    }
                 }
             }
         };
@@ -180,10 +187,7 @@ impl Cli {
             ("--key-password", self.key_password.is_some()),
             ("--server-cert", self.server_certificate.is_some()),
         ] {
-            anyhow::ensure!(
-                uses_wss || !supplied,
-                "{option} requires wss:// transport"
-            );
+            anyhow::ensure!(uses_wss || !supplied, "{option} requires wss:// transport");
         }
         anyhow::ensure!(
             self.certificate.is_some() == self.certificate_key.is_some(),
@@ -379,6 +383,10 @@ fn parse_url(url: &str) -> Result<ServerSettings> {
 
 fn parse_host_port(input: &str, default_port: u16) -> Result<(String, u16)> {
     anyhow::ensure!(!input.is_empty(), "missing host");
+    anyhow::ensure!(
+        !input.contains(char::is_whitespace),
+        "invalid host: whitespace is not allowed"
+    );
 
     if let Some(stripped) = input.strip_prefix('[') {
         let (host, tail) = stripped
@@ -414,7 +422,10 @@ fn parse_host_port(input: &str, default_port: u16) -> Result<(String, u16)> {
             .rsplit_once(':')
             .expect("counted exactly one ':' before splitting");
         anyhow::ensure!(!host.is_empty(), "missing host");
-        return Ok((host.to_string(), parse_port_or_default(port_str, default_port)?));
+        return Ok((
+            host.to_string(),
+            parse_port_or_default(port_str, default_port)?,
+        ));
     }
 
     // No colons — plain hostname or IPv4
@@ -560,6 +571,18 @@ mod tests {
     }
 
     #[test]
+    fn deprecated_host_rejects_whitespace_for_consistent_host_validation() {
+        for host in [" host", "host name", "host\tname"] {
+            let err = Cli::try_parse_from(["snapclient-rs", "--host", host, "--port", "1704"])
+                .unwrap()
+                .into_settings()
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("--host must not contain whitespace"), "{host}");
+        }
+    }
+
+    #[test]
     fn explicit_url_takes_precedence_over_deprecated_host_port() {
         let cli = Cli::parse_from([
             "snapclient-rs",
@@ -629,6 +652,19 @@ mod tests {
     }
 
     #[test]
+    fn parse_url_rejects_whitespace_in_host() {
+        for url in [
+            "tcp:// host",
+            "tcp://host name",
+            "tcp://host\tname",
+            "tcp://[fe80::1%wlan 0]:1704",
+        ] {
+            let err = parse_url(url).unwrap_err();
+            assert!(err.to_string().contains("whitespace"), "{url}");
+        }
+    }
+
+    #[test]
     fn bracketed_hosts_require_ipv6_and_preserve_scope() {
         for url in [
             "tcp://[not-ipv6]:1704",
@@ -691,12 +727,7 @@ mod tests {
     #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
     #[test]
     fn cli_into_settings_accepts_alsa_backend_when_enabled() {
-        let cli = Cli::parse_from([
-            "snapclient-rs",
-            "--player",
-            "alsa",
-            "tcp://localhost:1704",
-        ]);
+        let cli = Cli::parse_from(["snapclient-rs", "--player", "alsa", "tcp://localhost:1704"]);
         let s = cli.into_settings().unwrap();
         assert_eq!(s.player.player_name, "alsa");
     }
@@ -733,16 +764,12 @@ mod tests {
 
         #[cfg(not(all(target_os = "linux", feature = "alsa-backend")))]
         {
-            let err = Cli::try_parse_from([
-                "snapclient-rs",
-                "--player",
-                "alsa",
-                "tcp://server:1704",
-            ])
-            .unwrap()
-            .into_settings()
-            .unwrap_err()
-            .to_string();
+            let err =
+                Cli::try_parse_from(["snapclient-rs", "--player", "alsa", "tcp://server:1704"])
+                    .unwrap()
+                    .into_settings()
+                    .unwrap_err()
+                    .to_string();
             assert!(err.contains("--player 'alsa' requires Linux with feature `alsa-backend`"));
         }
     }
@@ -785,10 +812,7 @@ mod tests {
         assert_eq!(s.server.scheme, "wss");
         assert_eq!(s.server.host, "secure.host");
         assert_eq!(s.server.port, snapcast_proto::DEFAULT_WSS_PORT);
-        assert_eq!(
-            s.server.server_certificate,
-            Some(PathBuf::from("ca.pem"))
-        );
+        assert_eq!(s.server.server_certificate, Some(PathBuf::from("ca.pem")));
         assert_eq!(s.server.certificate, Some(PathBuf::from("client.pem")));
         assert_eq!(s.server.certificate_key, Some(PathBuf::from("client.key")));
         assert_eq!(s.server.key_password, Some("secret".into()));
@@ -823,7 +847,10 @@ mod tests {
                 .into_settings()
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("both --cert and --cert-key are required"), "{err}");
+            assert!(
+                err.contains("both --cert and --cert-key are required"),
+                "{err}"
+            );
         }
     }
 

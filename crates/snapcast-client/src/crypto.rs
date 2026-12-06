@@ -2,9 +2,9 @@
 
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
-use snapcast_proto::f32lz4::{derive_encryption_key, split_encrypted_chunk};
 #[cfg(test)]
 use snapcast_proto::f32lz4::{CRYPTO_KEY_LEN, CRYPTO_NONCE_LEN, CRYPTO_TAG_LEN};
+use snapcast_proto::f32lz4::{derive_encryption_key, split_encrypted_chunk};
 
 /// Audio chunk decryptor.
 pub struct ChunkDecryptor {
@@ -22,7 +22,8 @@ impl ChunkDecryptor {
 
     /// Decrypt a chunk. Input: `[nonce][ciphertext + tag]`.
     pub fn decrypt(&self, data: &[u8]) -> Result<Vec<u8>, chacha20poly1305::Error> {
-        let (nonce_bytes, ciphertext) = split_encrypted_chunk(data).ok_or(chacha20poly1305::Error)?;
+        let (nonce_bytes, ciphertext) =
+            split_encrypted_chunk(data).ok_or(chacha20poly1305::Error)?;
         let nonce = Nonce::from(nonce_bytes);
         self.cipher.decrypt(&nonce, ciphertext)
     }

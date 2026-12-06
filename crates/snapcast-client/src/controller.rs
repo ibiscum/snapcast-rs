@@ -14,8 +14,8 @@ use snapcast_proto::{MessageType, SampleFormat};
 use tokio::sync::mpsc;
 
 use crate::connection::SnapConnection;
-use crate::decoder::{self, Decoder, PcmDecoder};
 use crate::decoder::null::NullDecoder;
+use crate::decoder::{self, Decoder, PcmDecoder};
 use crate::stream::{PcmChunk, SampleEncoding, Stream};
 use crate::time_provider::TimeProvider;
 use crate::{ClientCommand, ClientEvent};
@@ -488,7 +488,8 @@ fn samples_to_f32(data: &[u8], format: SampleFormat, encoding: SampleEncoding) -
                 .chunks_exact(3)
                 .map(|c| {
                     let sign = if (c[2] & 0x80) != 0 { 0xFF } else { 0x00 };
-                    i32::from_le_bytes([c[0], c[1], c[2], sign]) as f32 / snapcast_proto::PCM_24BIT_MAX
+                    i32::from_le_bytes([c[0], c[1], c[2], sign]) as f32
+                        / snapcast_proto::PCM_24BIT_MAX
                 })
                 .collect(),
             32 => data
@@ -677,10 +678,7 @@ mod tests {
             volume: 50,
             muted: false,
         });
-        let current_buffer_ms = stream
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .buffer_ms();
+        let current_buffer_ms = stream.lock().unwrap_or_else(|e| e.into_inner()).buffer_ms();
         assert_eq!(current_buffer_ms, 0);
     }
 

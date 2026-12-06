@@ -6,10 +6,10 @@
 
 use anyhow::{Result, bail};
 use snapcast_proto::SampleFormat;
-#[cfg(feature = "encryption")]
-use snapcast_proto::f32lz4::{F32LZ4_ENC_MARKER, F32LZ4_SALT_LEN};
 #[cfg(all(feature = "encryption", test))]
 use snapcast_proto::f32lz4::F32LZ4_ENC_HEADER_LEN;
+#[cfg(feature = "encryption")]
+use snapcast_proto::f32lz4::{F32LZ4_ENC_MARKER, F32LZ4_SALT_LEN};
 use snapcast_proto::f32lz4::{F32LZ4_HEADER_LEN, F32LZ4_MAGIC};
 
 use super::{EncodedChunk, Encoder};
@@ -230,14 +230,18 @@ mod tests {
             .with_encryption("k2");
         let header = enc.header();
         assert_eq!(header.len(), F32LZ4_ENC_HEADER_LEN);
-        assert_eq!(&header[..F32LZ4_HEADER_LEN], {
-            let mut base = Vec::new();
-            base.extend_from_slice(F32LZ4_MAGIC);
-            base.extend_from_slice(&48_000u32.to_le_bytes());
-            base.extend_from_slice(&2u16.to_le_bytes());
-            base.extend_from_slice(&32u16.to_le_bytes());
-            base
-        }.as_slice());
+        assert_eq!(
+            &header[..F32LZ4_HEADER_LEN],
+            {
+                let mut base = Vec::new();
+                base.extend_from_slice(F32LZ4_MAGIC);
+                base.extend_from_slice(&48_000u32.to_le_bytes());
+                base.extend_from_slice(&2u16.to_le_bytes());
+                base.extend_from_slice(&32u16.to_le_bytes());
+                base
+            }
+            .as_slice()
+        );
         assert_eq!(
             &header[F32LZ4_HEADER_LEN..F32LZ4_HEADER_LEN + F32LZ4_ENC_MARKER.len()],
             F32LZ4_ENC_MARKER

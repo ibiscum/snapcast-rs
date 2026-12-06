@@ -119,7 +119,10 @@ mod tests {
     #[test]
     fn read_from_truncated_code_errors() {
         let mut cursor = std::io::Cursor::new(vec![0x01, 0x00, 0x00]); // 3/4 bytes
-        assert!(matches!(Error::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            Error::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]
@@ -129,7 +132,10 @@ mod tests {
         buf.extend_from_slice(&4u32.to_le_bytes()); // error len=4
         buf.extend_from_slice(b"er"); // only 2 bytes present
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(Error::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            Error::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]
@@ -141,7 +147,10 @@ mod tests {
         buf.extend_from_slice(&5u32.to_le_bytes()); // message len=5
         buf.extend_from_slice(b"no"); // only 2 bytes present
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(Error::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            Error::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]
@@ -152,7 +161,10 @@ mod tests {
         buf.extend_from_slice(&[0xFF, 0xFF]); // invalid utf8
         buf.extend_from_slice(&0u32.to_le_bytes()); // empty message
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(Error::read_from(&mut cursor), Err(ProtoError::Utf8(_))));
+        assert!(matches!(
+            Error::read_from(&mut cursor),
+            Err(ProtoError::Utf8(_))
+        ));
     }
 
     #[test]
@@ -164,7 +176,10 @@ mod tests {
         buf.extend_from_slice(&2u32.to_le_bytes()); // message len=2
         buf.extend_from_slice(&[0xFF, 0xFF]); // invalid utf8
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(Error::read_from(&mut cursor), Err(ProtoError::Utf8(_))));
+        assert!(matches!(
+            Error::read_from(&mut cursor),
+            Err(ProtoError::Utf8(_))
+        ));
     }
 
     #[test]

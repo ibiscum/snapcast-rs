@@ -47,6 +47,11 @@ fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
+fn method_not_found_error_for_unknown(request: &Value) -> Option<Value> {
+    has_request_id(request)
+        .then(|| jsonrpc_error(request_id_or_null(request), -32601, "Method not found"))
+}
+
 fn parse_jsonrpc_request(input: &str) -> Result<Value, serde_json::Error> {
     serde_json::from_str::<Map<String, Value>>(input).map(Value::Object)
 }
@@ -178,12 +183,10 @@ pub(crate) async fn run_tcp(cfg: ControlConfig) -> Result<()> {
                                         tracing::warn!("dropping notification: extension event channel closed");
                                     }
                                 } else {
-                                    let err = jsonrpc_error(
-                                        request_id_or_null(&request),
-                                        -32601,
-                                        "Method not found",
-                                    );
-                                    let _ = send_json(&mut writer, &err).await;
+                                    if let Some(err) = method_not_found_error_for_unknown(&request)
+                                    {
+                                        let _ = send_json(&mut writer, &err).await;
+                                    }
                                 }
                             }
                         }
@@ -339,11 +342,30 @@ mod tests {
 
     #[test]
     fn request_id_or_null_extracts_or_defaults() {
-        assert_eq!(request_id_or_null(&json!({"id": 7, "method": "X"})), json!(7));
         assert_eq!(
-            request_id_or_null(&json!({"method": "X"})),
-            Value::Null
+            request_id_or_null(&json!({"id": 7, "method": "X"})),
+            json!(7)
         );
+        assert_eq!(request_id_or_null(&json!({"method": "X"})), Value::Null);
+    }
+
+    #[test]
+    fn method_not_found_error_requires_request_id() {
+        let req_without_id = json!({"jsonrpc":"2.0","method":"Unknown.Do"});
+        assert!(method_not_found_error_for_unknown(&req_without_id).is_none());
+
+        let req_with_id = json!({"jsonrpc":"2.0","id": 11, "method":"Unknown.Do"});
+        let err = method_not_found_error_for_unknown(&req_with_id).expect("must reply");
+        assert_eq!(err["id"], 11);
+        assert_eq!(err["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn method_not_found_error_keeps_explicit_null_id() {
+        let req_with_null_id = json!({"jsonrpc":"2.0","id": null, "method":"Unknown.Do"});
+        let err = method_not_found_error_for_unknown(&req_with_null_id).expect("must reply");
+        assert!(err["id"].is_null());
+        assert_eq!(err["error"]["message"], "Method not found");
     }
 
     #[tokio::test]
@@ -360,15 +382,20 @@ mod tests {
         .await;
         assert_eq!(response["id"], 42);
         assert_eq!(response["error"]["code"], -32603);
-        assert_eq!(response["error"]["message"], "Extension handler unavailable");
+        assert_eq!(
+            response["error"]["message"],
+            "Extension handler unavailable"
+        );
     }
 
     #[tokio::test]
     async fn forward_registered_method_timeout_preserves_request_id() {
         let (event_tx, mut event_rx) = mpsc::channel(1);
         tokio::spawn(async move {
-            if let Some(crate::ControlEvent::JsonRpc { response_tx: Some(tx), .. }) =
-                event_rx.recv().await
+            if let Some(crate::ControlEvent::JsonRpc {
+                response_tx: Some(tx),
+                ..
+            }) = event_rx.recv().await
             {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 drop(tx);

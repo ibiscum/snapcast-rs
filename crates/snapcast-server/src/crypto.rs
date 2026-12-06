@@ -68,7 +68,8 @@ impl ChunkDecryptor {
 
     /// Decrypt a chunk. Input: `[nonce][ciphertext + tag]`.
     pub fn decrypt(&self, data: &[u8]) -> Result<Vec<u8>, chacha20poly1305::Error> {
-        let (nonce_bytes, ciphertext) = split_encrypted_chunk(data).ok_or(chacha20poly1305::Error)?;
+        let (nonce_bytes, ciphertext) =
+            split_encrypted_chunk(data).ok_or(chacha20poly1305::Error)?;
         let nonce = Nonce::from(nonce_bytes);
         self.cipher.decrypt(&nonce, ciphertext)
     }

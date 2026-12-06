@@ -46,8 +46,9 @@ impl Mixer {
         #[allow(unused_variables)]
         let (mode, param) = raw.split_once(':').unwrap_or((raw, ""));
         let mode = mode.trim();
+        let mode_lower = mode.to_ascii_lowercase();
         let param = param.trim();
-        let mixer = match mode {
+        let mixer = match mode_lower.as_str() {
             "software" | "" => Mixer::Software(volume.clone()),
             #[cfg(target_os = "linux")]
             "hardware" => hardware_or_software(param, &volume, alsa_playback_controls()),
@@ -333,6 +334,18 @@ mod tests {
 
         let (none, _vol) = Mixer::from_str(" none : ignored ");
         assert!(matches!(none, Mixer::None));
+    }
+
+    #[test]
+    fn from_str_treats_mode_names_case_insensitively() {
+        let (software, _vol) = Mixer::from_str("SoFtWaRe");
+        assert!(matches!(software, Mixer::Software(_)));
+
+        let (none, _vol) = Mixer::from_str("NoNe");
+        assert!(matches!(none, Mixer::None));
+
+        let (script, _vol) = Mixer::from_str("ScRiPt:anything");
+        assert!(matches!(script, Mixer::Software(_)));
     }
 
     // On non-Linux targets the ALSA backend is compiled out, so "hardware"

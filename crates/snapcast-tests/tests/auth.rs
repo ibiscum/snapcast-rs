@@ -24,7 +24,9 @@ fn auth_server_config() -> ServerConfig {
     }
 }
 
-fn spawn_client(config: ClientConfig) -> (
+fn spawn_client(
+    config: ClientConfig,
+) -> (
     mpsc::Receiver<ClientEvent>,
     mpsc::Sender<snapcast_client::ClientCommand>,
     tokio::task::JoinHandle<anyhow::Result<()>>,
@@ -69,8 +71,7 @@ async fn auth_success() {
     };
     let (mut events, cmd, task) = spawn_client(config);
 
-    let deadline =
-        tokio::time::Instant::now() + std::time::Duration::from_millis(EVENT_TIMEOUT_MS);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(EVENT_TIMEOUT_MS);
     loop {
         match tokio::time::timeout_at(deadline, events.recv()).await {
             Ok(Some(ClientEvent::ServerSettings { .. })) => break, // success
@@ -103,8 +104,7 @@ async fn auth_rejection() {
     let (mut events, cmd, task) = spawn_client(config);
 
     // Client should get Disconnected (server sends Error and drops connection)
-    let deadline =
-        tokio::time::Instant::now() + std::time::Duration::from_millis(EVENT_TIMEOUT_MS);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(EVENT_TIMEOUT_MS);
     loop {
         match tokio::time::timeout_at(deadline, events.recv()).await {
             Ok(Some(ClientEvent::Disconnected { reason })) => {
@@ -139,8 +139,7 @@ async fn auth_required_rejection_without_credentials() {
     };
     let (mut events, cmd, task) = spawn_client(config);
 
-    let deadline =
-        tokio::time::Instant::now() + std::time::Duration::from_millis(EVENT_TIMEOUT_MS);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(EVENT_TIMEOUT_MS);
     loop {
         match tokio::time::timeout_at(deadline, events.recv()).await {
             Ok(Some(ClientEvent::Disconnected { reason })) => {

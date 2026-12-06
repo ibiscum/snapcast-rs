@@ -2359,6 +2359,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_flac"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8772fd8e55385dc7104fa6fc62b7fd11905bb596c8ee9e76b8236f2e3cd5a0d"
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2649,6 +2655,7 @@ dependencies = [
  "rubato",
  "rustls",
  "rustls-native-certs",
+ "rusty_flac",
  "serde",
  "snapcast-proto",
  "symphonia",
@@ -2685,6 +2692,7 @@ dependencies = [
  "getrandom 0.4.3",
  "lz4_flex",
  "ogg",
+ "rusty_flac",
  "serde",
  "serde_json",
  "snapcast-proto",

@@ -13,8 +13,17 @@ const INTERNAL_ERROR: i64 = -32603;
 /// return err(...) }` boilerplate repeated by every handler.
 macro_rules! require_str {
     ($params:expr, $key:literal, $id:expr) => {
-        match $params[$key].as_str() {
-            Some(value) => value,
+        match $params.get($key) {
+            Some(value) => match value.as_str() {
+                Some(value) => value,
+                None => {
+                    return err(
+                        $id,
+                        INVALID_PARAMS,
+                        concat!("invalid '", $key, "': expected string"),
+                    );
+                }
+            },
             None => return err($id, INVALID_PARAMS, concat!("missing '", $key, "'")),
         }
     };
@@ -699,6 +708,21 @@ mod tests {
         assert_eq!(response["error"]["message"], "missing 'id'");
     }
 
+    #[tokio::test]
+    async fn server_delete_client_non_string_id_is_invalid_params() {
+        let (auth_config, cmd_tx) = mock_server();
+        let req = json!({
+            "jsonrpc": "2.0", "id": 121,
+            "method": "Server.DeleteClient", "params": {"id": 42}
+        });
+        let (response, _) = resp(handle_request(&req, &auth_config, &cmd_tx).await);
+        assert_eq!(response["error"]["code"], INVALID_PARAMS);
+        assert_eq!(
+            response["error"]["message"],
+            "invalid 'id': expected string"
+        );
+    }
+
     // --- Client.* --------------------------------------------------------
 
     #[tokio::test]
@@ -1182,6 +1206,21 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 65, "method": "Server.Authenticate", "params": {}});
         let (response, _) = resp(handle_request(&req, &auth_config, &cmd_tx).await);
         assert_eq!(response["error"]["message"], "missing 'token'");
+    }
+
+    #[tokio::test]
+    async fn server_authenticate_non_string_token_is_invalid_params() {
+        let (auth_config, cmd_tx) = auth_enabled();
+        let req = json!({
+            "jsonrpc": "2.0", "id": 651,
+            "method": "Server.Authenticate", "params": {"token": 123}
+        });
+        let (response, _) = resp(handle_request(&req, &auth_config, &cmd_tx).await);
+        assert_eq!(response["error"]["code"], INVALID_PARAMS);
+        assert_eq!(
+            response["error"]["message"],
+            "invalid 'token': expected string"
+        );
     }
 
     // --- Dispatch edge cases --------------------------------------------
