@@ -18,7 +18,13 @@ const MAX_FRAME_SIZE: usize = 2880;
 
 /// Parse the Opus pseudo header.
 fn parse_opus_header(payload: &[u8]) -> Result<SampleFormat> {
-    if payload.len() >= 19 && &payload[..8] == b"OpusHead" {
+    if payload.starts_with(b"OpusHead") {
+        if payload.len() < 19 {
+            bail!(
+                "OpusHead header too small ({} bytes, need >= 19)",
+                payload.len()
+            );
+        }
         let channels = payload[9] as u16;
         let rate = u32::from_le_bytes(payload[12..16].try_into().unwrap());
         if channels == 0 || rate == 0 {
@@ -40,6 +46,9 @@ fn parse_opus_header(payload: &[u8]) -> Result<SampleFormat> {
     let rate = u32::from_le_bytes(payload[4..8].try_into().unwrap());
     let bits = u16::from_le_bytes(payload[8..10].try_into().unwrap());
     let channels = u16::from_le_bytes(payload[10..12].try_into().unwrap());
+    if channels == 0 || rate == 0 || bits == 0 {
+        bail!("invalid Opus header: rate={rate}, bits={bits}, channels={channels}");
+    }
     Ok(SampleFormat::new(rate, bits, channels))
 }
 
@@ -167,11 +176,15 @@ mod tests {
     }
 
     #[test]
-    fn parse_pseudo_header_zero_values_are_currently_accepted() {
-        let sf = parse_opus_header(&opus_header(0, 0, 0)).unwrap();
-        assert_eq!(sf.rate(), 0);
-        assert_eq!(sf.bits(), 0);
-        assert_eq!(sf.channels(), 0);
+    fn parse_pseudo_header_zero_values_fail() {
+        assert!(parse_opus_header(&opus_header(0, 0, 0)).is_err());
+    }
+
+    #[test]
+    fn parse_opus_head_too_small_fails() {
+        let mut h = opus_head(48_000, 2);
+        h.truncate(18);
+        assert!(parse_opus_header(&h).is_err());
     }
 
     #[test]
@@ -193,7 +206,9 @@ mod tests {
         };
         let mut dec = create(&header).unwrap();
         let mut data = vec![0xFF, 0x00, 0xAA, 0x55];
+        let original = data.clone();
         assert!(!dec.decode(&mut data).unwrap());
+        assert_eq!(data, original);
     }
 
     #[test]

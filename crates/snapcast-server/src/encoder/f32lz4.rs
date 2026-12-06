@@ -55,7 +55,7 @@ impl F32Lz4Encoder {
     /// Enable encryption with a pre-shared key. Appends salt to the codec header.
     #[cfg(feature = "encryption")]
     pub fn with_encryption(mut self, psk: &str) -> Self {
-        let mut salt = [0u8; F32LZ4_SALT_LEN];
+        let mut salt: [u8; F32LZ4_SALT_LEN] = Default::default();
         random_bytes(&mut salt);
         self.encryptor = Some(crate::crypto::ChunkEncryptor::new(psk, &salt));
         // Normalize header to a single encryption marker + salt segment.
@@ -82,9 +82,19 @@ impl Encoder for F32Lz4Encoder {
             bail!("f32lz4 encoder requires non-zero channel count");
         }
 
+        fn ensure_complete_frames(sample_count: usize, channels: usize) -> Result<()> {
+            if !sample_count.is_multiple_of(channels) {
+                bail!(
+                    "f32lz4 encoder requires complete frames: samples={sample_count}, channels={channels}"
+                );
+            }
+            Ok(())
+        }
+
         // f32lz4 compresses f32 bytes directly
         let f32_bytes: Vec<u8> = match input {
             AudioData::F32(samples) => {
+                ensure_complete_frames(samples.len(), channels)?;
                 // Zero conversion — reinterpret f32 as bytes
                 samples.iter().flat_map(|s| s.to_le_bytes()).collect()
             }
@@ -99,6 +109,7 @@ impl Encoder for F32Lz4Encoder {
                     );
                 }
                 let f32_samples = super::pcm_to_f32(pcm, self.format.bits())?;
+                ensure_complete_frames(f32_samples.len(), channels)?;
                 f32_samples.iter().flat_map(|s| s.to_le_bytes()).collect()
             }
         };
@@ -186,6 +197,28 @@ mod tests {
             Err(e) => e,
         };
         assert!(err.to_string().contains("non-zero channel count"));
+    }
+
+    #[test]
+    fn encode_f32_with_incomplete_frame_is_error() {
+        let fmt = SampleFormat::new(48_000, 32, 2);
+        let mut enc = F32Lz4Encoder::new(fmt);
+        let err = match enc.encode(&AudioData::F32(vec![0.0, 1.0, 0.5])) {
+            Ok(_) => panic!("expected incomplete-frame error"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("requires complete frames"));
+    }
+
+    #[test]
+    fn encode_pcm_with_incomplete_frame_is_error() {
+        let fmt = SampleFormat::new(48_000, 16, 2);
+        let mut enc = F32Lz4Encoder::new(fmt);
+        let err = match enc.encode(&AudioData::Pcm(vec![0x01, 0x00, 0x02, 0x00, 0x03, 0x00])) {
+            Ok(_) => panic!("expected incomplete-frame error"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("requires complete frames"));
     }
 
     #[cfg(feature = "encryption")]

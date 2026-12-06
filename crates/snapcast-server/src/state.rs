@@ -71,7 +71,7 @@ pub struct Group {
 pub struct StreamInfo {
     /// Stream ID (= name from URI).
     pub id: String,
-    /// Status: "playing", "idle", "unknown".
+    /// Status: "playing", "idle", "disabled", or "unknown".
     pub status: String,
     /// Source URI.
     pub uri: String,
@@ -297,10 +297,22 @@ fn stream_properties_from_map(
         return None;
     }
 
-    let object: serde_json::Map<String, serde_json::Value> = map
-        .iter()
-        .map(|(k, v)| (normalize_stream_property_key(k).to_string(), v.clone()))
-        .collect();
+    let mut object = serde_json::Map::<String, serde_json::Value>::new();
+    for (key, value) in map {
+        let normalized = normalize_stream_property_key(key);
+        match object.entry(normalized.to_string()) {
+            serde_json::map::Entry::Vacant(slot) => {
+                slot.insert(value.clone());
+            }
+            serde_json::map::Entry::Occupied(mut slot) => {
+                // If both legacy camelCase and canonical snake_case are present,
+                // prefer the canonical key deterministically.
+                if key == normalized {
+                    slot.insert(value.clone());
+                }
+            }
+        }
+    }
     match serde_json::from_value::<crate::status::StreamProperties>(serde_json::Value::Object(
         object,
     )) {
@@ -509,6 +521,54 @@ mod tests {
 
         let status = state.to_status();
         assert!(status.server.streams[0].properties.is_none());
+    }
+
+    #[test]
+    fn to_status_prefers_canonical_stream_property_keys() {
+        let mut state = ServerState::default();
+        state.streams.push(StreamInfo {
+            id: "default".into(),
+            status: "playing".into(),
+            uri: "pipe:///tmp/snapfifo".into(),
+            properties: HashMap::from([
+                ("playbackStatus".to_string(), serde_json::json!("Paused")),
+                ("playback_status".to_string(), serde_json::json!("Playing")),
+            ]),
+        });
+
+        let status = state.to_status();
+        let props = status.server.streams[0]
+            .properties
+            .as_ref()
+            .expect("expected mapped stream properties");
+        assert_eq!(props.playback_status.as_deref(), Some("Playing"));
+    }
+
+    #[test]
+    fn to_status_maps_disabled_and_unknown_stream_states() {
+        let mut state = ServerState::default();
+        state.streams.push(StreamInfo {
+            id: "disabled-stream".into(),
+            status: "disabled".into(),
+            uri: "pipe:///tmp/snapfifo".into(),
+            properties: HashMap::new(),
+        });
+        state.streams.push(StreamInfo {
+            id: "legacy-stream".into(),
+            status: "paused".into(),
+            uri: "pipe:///tmp/snapfifo".into(),
+            properties: HashMap::new(),
+        });
+
+        let status = state.to_status();
+        assert_eq!(
+            status.server.streams[0].status,
+            crate::status::StreamStatus::Disabled
+        );
+        assert_eq!(
+            status.server.streams[1].status,
+            crate::status::StreamStatus::Unknown
+        );
     }
 
     #[test]

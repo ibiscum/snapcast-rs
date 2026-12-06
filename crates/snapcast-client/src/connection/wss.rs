@@ -13,7 +13,7 @@ use snapcast_proto::MessageType;
 use snapcast_proto::message::factory::{MessagePayload, TypedMessage};
 use tokio_tungstenite::Connector;
 
-use super::ws::{WsStream, frame_config, recv_frame, send_frame};
+use super::ws::{WsStream, frame_config, recv_frame, send_frame, websocket_url};
 
 /// TLS options for WSS transport.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -51,7 +51,7 @@ impl WssConnection {
     ///
     /// A successful upgrade does not imply the peer supports binary Snapcast frames.
     pub async fn connect(&mut self) -> Result<()> {
-        let url = format!("wss://{}:{}/jsonrpc", self.host, self.port);
+        let url = websocket_url("wss", &self.host, self.port);
 
         let connector = Connector::Rustls(self.build_tls_config()?);
 
@@ -161,6 +161,18 @@ mod tests {
         assert_eq!(conn.host, "example.invalid");
         assert_eq!(conn.port, 1788);
         assert_eq!(conn.config, WssConfig::default());
+    }
+
+    #[test]
+    fn wss_url_formats_ipv6_scope_ids_for_uri_hosts() {
+        assert_eq!(
+            websocket_url("wss", "fe80::1234%wlan0", 1788),
+            "wss://[fe80::1234%25wlan0]:1788/jsonrpc"
+        );
+        assert_eq!(
+            websocket_url("wss", "[fe80::1234%25wlan0]", 1788),
+            "wss://[fe80::1234%25wlan0]:1788/jsonrpc"
+        );
     }
 
     #[test]

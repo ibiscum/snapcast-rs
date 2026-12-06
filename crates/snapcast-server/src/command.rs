@@ -173,10 +173,15 @@ impl Dispatcher {
                 metadata,
             } => {
                 let mut s = self.shared_state.lock().await;
+                let mut snapshot = None;
                 if let Some(stream) = s.streams.iter_mut().find(|st| st.id == stream_id) {
                     stream.properties = metadata.clone();
+                    snapshot = Some(s.clone());
                 }
                 drop(s);
+                if let Some(snapshot) = snapshot {
+                    self.emit_event(ServerEvent::StateChanged(snapshot)).await;
+                }
                 self.emit_event(ServerEvent::StreamMetaChanged {
                     stream_id,
                     metadata,
@@ -544,11 +549,22 @@ mod tests {
             let st = s.streams.iter().find(|st| st.id == "default").unwrap();
             assert_eq!(st.properties.get("title"), Some(&serde_json::json!("Song")));
         }
+        let events = drain(&mut rx);
+        assert!(events.iter().any(|e| matches!(e, ServerEvent::StateChanged(_))));
         assert!(
-            drain(&mut rx)
+            events
                 .iter()
                 .any(|e| matches!(e, ServerEvent::StreamMetaChanged { .. }))
         );
+        let first_state = events
+            .iter()
+            .position(|e| matches!(e, ServerEvent::StateChanged(_)));
+        let first_meta = events
+            .iter()
+            .position(|e| matches!(e, ServerEvent::StreamMetaChanged { .. }));
+        assert!(first_state.is_some());
+        assert!(first_meta.is_some());
+        assert!(first_state.unwrap() < first_meta.unwrap());
     }
 
     #[tokio::test]

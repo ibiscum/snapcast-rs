@@ -159,10 +159,10 @@ impl FlacEncoder {
     /// Decode a chunk of interleaved little-endian PCM into i32 samples.
     ///
     /// Only whole inter-channel frames are decoded; a trailing partial frame
-    /// (possible only from a malformed/truncated chunk — production sources
-    /// always hand us frame-aligned chunks) is dropped rather than carried, so
-    /// the persistent `pending` buffer never loses channel-interleaving
-    /// alignment. This matches the prior libFLAC encoder, which computed
+    /// (possible only from malformed/truncated input or caller-provided
+    /// misaligned sample counts) is dropped rather than carried, so the
+    /// persistent `pending` buffer never loses channel-interleaving alignment.
+    /// This matches the prior libFLAC encoder, which computed
     /// `frames = samples / channels` per call and ignored any sub-frame
     /// remainder.
     fn pcm_to_i32(&self, pcm: &[u8]) -> Result<Vec<i32>> {
@@ -310,6 +310,43 @@ mod tests {
             200,
             "the stray sub-frame sample is dropped"
         );
+    }
+
+    #[test]
+    fn misaligned_f32_chunk_stays_frame_aligned() {
+        // Odd sample count for stereo means one trailing sample that cannot
+        // form a complete inter-channel frame; it must be dropped.
+        let fmt = SampleFormat::new(48000, 16, 2);
+        let mut enc = FlacEncoder::new(fmt, "").unwrap();
+        let samples = vec![0.25f32; 201];
+        enc.encode(&AudioData::F32(samples)).unwrap();
+        assert_eq!(
+            enc.pending.len() % 2,
+            0,
+            "pending must hold a whole number of stereo frames"
+        );
+        assert_eq!(
+            enc.pending.len(),
+            200,
+            "the trailing single-channel sample is dropped"
+        );
+    }
+
+    #[test]
+    fn misaligned_f32_chunks_do_not_carry_partial_frame_across_calls() {
+        // Partial inter-channel frames are dropped per call, not buffered for
+        // later completion.
+        let fmt = SampleFormat::new(48000, 16, 2);
+        let mut enc = FlacEncoder::new(fmt, "").unwrap();
+
+        enc.encode(&AudioData::F32(vec![0.1f32; 201])).unwrap();
+        assert_eq!(enc.pending.len(), 200);
+
+        // One more single sample still cannot complete a stereo frame because
+        // the prior remainder was dropped instead of retained.
+        enc.encode(&AudioData::F32(vec![0.2f32])).unwrap();
+        assert_eq!(enc.pending.len(), 200);
+        assert_eq!(enc.pending.len() % 2, 0);
     }
 
     #[test]

@@ -242,4 +242,46 @@ mod tests {
 
         assert_eq!(out_tail.data, out_exact.data);
     }
+
+    #[test]
+    fn f32_trailing_partial_frame_is_dropped() {
+        let fmt = SampleFormat::new(48_000, 16, 2);
+        let frame_samples = (48_000 / 50 * 2) as usize;
+
+        let exact = vec![0.0f32; frame_samples];
+        let mut with_tail = exact.clone();
+        with_tail.push(0.25);
+
+        let mut enc_exact = OpusEncoder::new(fmt, "").unwrap();
+        let out_exact = enc_exact.encode(&AudioData::F32(exact)).unwrap();
+
+        let mut enc_tail = OpusEncoder::new(fmt, "").unwrap();
+        let out_tail = enc_tail.encode(&AudioData::F32(with_tail)).unwrap();
+
+        assert_eq!(out_tail.data, out_exact.data);
+    }
+
+    #[test]
+    fn encode_24bit_pcm_ignores_noisy_padded_byte() {
+        let fmt = SampleFormat::new(48_000, 24, 2);
+        let mut enc_clean = OpusEncoder::new(fmt, "").unwrap();
+        let mut enc_noisy = OpusEncoder::new(fmt, "").unwrap();
+
+        let clean = vec![
+            0x01, 0x00, 0x00, 0x00, // +1
+            0xFF, 0xFF, 0x7F, 0x00, // +max 24-bit
+            0x00, 0x00, 0x80, 0xFF, // -min 24-bit
+            0x00, 0x00, 0x00, 0x00, // 0
+        ];
+        let noisy = vec![
+            0x01, 0x00, 0x00, 0xEE, // same packed 24-bit value, noisy pad
+            0xFF, 0xFF, 0x7F, 0xCC, // same packed 24-bit value, noisy pad
+            0x00, 0x00, 0x80, 0x22, // same packed 24-bit value, noisy pad
+            0x00, 0x00, 0x00, 0x99, // same packed 24-bit value, noisy pad
+        ];
+
+        let out_clean = enc_clean.encode(&AudioData::Pcm(clean)).unwrap();
+        let out_noisy = enc_noisy.encode(&AudioData::Pcm(noisy)).unwrap();
+        assert_eq!(out_clean.data, out_noisy.data);
+    }
 }

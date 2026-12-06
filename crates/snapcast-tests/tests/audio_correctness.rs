@@ -4,9 +4,10 @@
 //! feeds the server a KNOWN deterministic waveform, receives the decoded audio
 //! on the client, and asserts the decoded samples match the input by CONTENT.
 //!
-//! We stay on the DEFAULT feature set, so the codec is FLAC — a LOSSLESS path.
-//! The only transformation the content undergoes is a well-defined 16-bit
-//! quantization on the server:
+//! In this test harness we start the server with `ServerConfig::default()`,
+//! and `snapcast-server` defaults to FLAC, so the codec here is FLAC — a
+//! LOSSLESS path. The only transformation the content undergoes is a
+//! well-defined 16-bit quantization on the server:
 //!
 //!   server:  q = (s.clamp(-1,1) * i16::MAX) as i16     // truncate toward zero
 //!   flac:    encodes/decodes those i16 samples LOSSLESSLY (bit-exact)
@@ -98,13 +99,9 @@ async fn flac_roundtrip_preserves_waveform_content() {
         _ => None,
     })
     .await;
-    // On default features this must be FLAC (lossless). If the crate were built
-    // without flac it would fall back to f32lz4/pcm — still lossless — so we
-    // only require a known lossless codec here rather than hard-coding "flac".
-    assert!(
-        codec == "flac" || codec == "f32lz4" || codec == "pcm",
-        "expected a lossless default codec, got {codec:?}"
-    );
+    // `start_server()` uses `ServerConfig::default()`, and snapcast-server's
+    // default feature set enables FLAC as the default codec.
+    assert_eq!(codec, "flac", "unexpected default codec");
 
     // Push a known signal spanning several whole FLAC blocks. We push MORE
     // blocks than we later assert on, so a trailing partial block buffered in
@@ -259,4 +256,22 @@ async fn flac_roundtrip_preserves_waveform_content() {
         "content check ok: codec={codec}, aligned offset={best_offset}, \
          err_rms={err_rms:.3e}, max_abs_sample_err={max_abs:.3e}, ref_rms={ref_rms:.3}"
     );
+}
+
+#[test]
+fn expected_decoded_clamps_out_of_range_inputs() {
+    let high = expected_decoded(2.0);
+    let low = expected_decoded(-2.0);
+
+    assert_eq!(high, expected_decoded(1.0));
+    assert_eq!(low, expected_decoded(-1.0));
+}
+
+#[test]
+fn expected_decoded_matches_i16_quantization_model() {
+    // Value chosen to exercise non-trivial truncation toward zero.
+    let s = 0.123_456_7_f32;
+    let q = (s * 32767.0) as i16;
+    let expected = q as f32 / 32768.0;
+    assert_eq!(expected_decoded(s), expected);
 }

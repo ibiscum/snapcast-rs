@@ -158,7 +158,11 @@ pub enum ClientCommand {
 /// Configuration for the embeddable client.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// Connection scheme (`tcp`, `ws`, or `wss`).
+    /// Connection scheme.
+    ///
+    /// Valid values are `"tcp"` (always), `"ws"` (with `websocket` feature),
+    /// and `"wss"` (with `tls` feature). Unsupported or unavailable schemes
+    /// are rejected when [`SnapClient::run`] initializes the transport.
     pub scheme: String,
     /// Server hostname or IP.
     pub host: String,
@@ -298,6 +302,8 @@ mod tests {
     use super::*;
     use snapcast_proto::MessageType;
     use snapcast_proto::message::base::BaseMessage;
+    #[cfg(feature = "websocket")]
+    use snapcast_proto::message::codec_header::CodecHeader;
     use snapcast_proto::message::factory::{self, MessagePayload};
     use snapcast_proto::message::server_settings::ServerSettings;
     use snapcast_proto::message::time::Time;
@@ -441,6 +447,36 @@ mod tests {
 
         let err = client.run().await.unwrap_err();
         assert!(err.to_string().contains("unsupported scheme"));
+    }
+
+    #[cfg(not(feature = "websocket"))]
+    #[tokio::test]
+    async fn run_rejects_ws_scheme_without_websocket_feature() {
+        let config = ClientConfig {
+            scheme: snapcast_proto::SCHEME_WS.into(),
+            host: "localhost".into(),
+            port: snapcast_proto::DEFAULT_HTTP_PORT,
+            ..ClientConfig::default()
+        };
+        let (mut client, _events, _audio_rx) = SnapClient::new(config);
+
+        let err = client.run().await.unwrap_err();
+        assert!(err.to_string().contains("requires the `websocket` feature"));
+    }
+
+    #[cfg(not(feature = "tls"))]
+    #[tokio::test]
+    async fn run_rejects_wss_scheme_without_tls_feature() {
+        let config = ClientConfig {
+            scheme: snapcast_proto::SCHEME_WSS.into(),
+            host: "localhost".into(),
+            port: snapcast_proto::DEFAULT_HTTP_PORT,
+            ..ClientConfig::default()
+        };
+        let (mut client, _events, _audio_rx) = SnapClient::new(config);
+
+        let err = client.run().await.unwrap_err();
+        assert!(err.to_string().contains("requires the `tls` feature"));
     }
 
     #[tokio::test]

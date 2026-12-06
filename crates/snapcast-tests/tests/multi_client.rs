@@ -20,6 +20,9 @@ use snapcast_server::{AudioData, AudioFrame, ServerCommand, ServerEvent, SnapSer
 use snapcast_tests::{TestClient, connect_client_with_id, expect_event, spawn_serving};
 use tokio::sync::mpsc;
 
+const SAMPLE_RATE: u32 = 48_000;
+const CHANNELS: u16 = 2;
+
 // ---------------------------------------------------------------------------
 // Server harness with two named streams (like stream_routing.rs).
 // ---------------------------------------------------------------------------
@@ -112,7 +115,8 @@ async fn wait_for_n_connects(events: &mut mpsc::Receiver<ServerEvent>, n: usize)
 /// handshake completes and settings are sane. Returns after `ServerSettings`.
 async fn expect_connected_and_settings(client: &mut TestClient) {
     expect_event(&mut client.events, 5000, |e| match e {
-        ClientEvent::Connected { port, .. } => {
+        ClientEvent::Connected { host, port } => {
+            assert_eq!(host, "127.0.0.1", "client connected to unexpected host");
             assert!(port > 0, "Connected reported a bound port");
             Some(())
         }
@@ -121,8 +125,16 @@ async fn expect_connected_and_settings(client: &mut TestClient) {
     .await;
 
     expect_event(&mut client.events, 5000, |e| match e {
-        ClientEvent::ServerSettings { buffer_ms, .. } => {
+        ClientEvent::ServerSettings {
+            buffer_ms,
+            latency,
+            volume,
+            muted,
+        } => {
             assert!(buffer_ms > 0, "server advertised a positive buffer");
+            assert!(latency >= 0, "latency should be non-negative by default");
+            assert!(volume <= 100, "volume should be in 0..=100");
+            assert!(!muted, "default server settings should not be muted");
             Some(())
         }
         _ => None,
@@ -134,8 +146,10 @@ async fn expect_connected_and_settings(client: &mut TestClient) {
 /// that arrives afterwards is decoded onto `audio_rx`.
 async fn wait_stream_started(client: &mut TestClient) {
     expect_event(&mut client.events, 5000, |e| match e {
-        ClientEvent::StreamStarted { codec, .. } => {
-            assert!(!codec.is_empty());
+        ClientEvent::StreamStarted { codec, format } => {
+            assert_eq!(codec, "flac", "unexpected default codec");
+            assert_eq!(format.rate(), SAMPLE_RATE, "unexpected sample rate");
+            assert_eq!(format.channels(), CHANNELS, "unexpected channel count");
             Some(())
         }
         _ => None,
@@ -162,8 +176,8 @@ async fn drain_audio(client: &mut TestClient, min_samples: usize, quiet_ms: u64)
         .await
         {
             Ok(Some(frame)) => {
-                assert_eq!(frame.sample_rate, 48000);
-                assert_eq!(frame.channels, 2);
+                assert_eq!(frame.sample_rate, SAMPLE_RATE);
+                assert_eq!(frame.channels, CHANNELS);
                 total += frame.samples.len();
             }
             Ok(None) => return total, // channel closed
@@ -263,6 +277,15 @@ async fn three_clients_all_reach_connected_and_server_settings() {
     let status = rx.await.unwrap();
     let total_clients: usize = status.server.groups.iter().map(|g| g.clients.len()).sum();
     assert_eq!(total_clients, 3, "all three clients are tracked in groups");
+    assert_eq!(
+        status.server.groups.len(),
+        3,
+        "each connected client should start in its own group"
+    );
+    assert!(
+        status.server.groups.iter().all(|g| g.clients.len() == 1),
+        "default grouping should contain exactly one client per group"
+    );
 }
 
 /// Concurrent-client stream isolation: three clients on one server, each group

@@ -1,6 +1,6 @@
 //! PCM encoder — byte passthrough for PCM input, with WAV header metadata.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use snapcast_proto::SampleFormat;
 
 use super::{EncodedChunk, Encoder};
@@ -19,13 +19,13 @@ pub struct PcmEncoder {
 
 impl PcmEncoder {
     /// Create a new PCM encoder for the given sample format.
-    pub fn new(format: SampleFormat) -> Self {
-        let header = build_wav_header(format);
-        Self {
+    pub fn new(format: SampleFormat) -> Result<Self> {
+        let header = build_wav_header(format)?;
+        Ok(Self {
             format,
             header,
             warned: false,
-        }
+        })
     }
 }
 
@@ -58,13 +58,25 @@ impl Encoder for PcmEncoder {
     }
 }
 
-fn build_wav_header(fmt: SampleFormat) -> Vec<u8> {
+fn build_wav_header(fmt: SampleFormat) -> Result<Vec<u8>> {
     let mut h = vec![0u8; 44];
     let channels = fmt.channels();
     let rate = fmt.rate();
     let bits = fmt.bits();
-    let block_align = channels * fmt.sample_size();
-    let byte_rate = rate * block_align as u32;
+    if channels == 0 {
+        bail!("PCM WAV header requires non-zero channel count");
+    }
+    let sample_size = fmt.sample_size();
+    if sample_size == 0 {
+        bail!("PCM WAV header requires non-zero sample size");
+    }
+
+    let block_align_u32 = u32::from(channels) * u32::from(sample_size);
+    let block_align = u16::try_from(block_align_u32)
+        .map_err(|_| anyhow::anyhow!("PCM WAV block alignment overflow: {block_align_u32}"))?;
+    let byte_rate = rate
+        .checked_mul(u32::from(block_align))
+        .ok_or_else(|| anyhow::anyhow!("PCM WAV byte-rate overflow: rate={rate}, block_align={block_align}"))?;
 
     h[0..4].copy_from_slice(b"RIFF");
     // Streaming header: unknown total file/data sizes stay at WAV sentinels.
@@ -80,7 +92,7 @@ fn build_wav_header(fmt: SampleFormat) -> Vec<u8> {
     h[34..36].copy_from_slice(&bits.to_le_bytes());
     h[36..40].copy_from_slice(b"data");
     h[40..44].copy_from_slice(&0u32.to_le_bytes());
-    h
+    Ok(h)
 }
 
 #[cfg(test)]
@@ -90,7 +102,7 @@ mod tests {
     #[test]
     fn pcm_passthrough() {
         let fmt = SampleFormat::new(48000, 16, 2);
-        let mut enc = PcmEncoder::new(fmt);
+        let mut enc = PcmEncoder::new(fmt).unwrap();
         assert_eq!(enc.name(), "pcm");
         assert_eq!(enc.header().len(), 44);
         assert_eq!(&enc.header()[0..4], b"RIFF");
@@ -103,7 +115,7 @@ mod tests {
     #[test]
     fn f32_converts_to_pcm() {
         let fmt = SampleFormat::new(48000, 16, 2);
-        let mut enc = PcmEncoder::new(fmt);
+        let mut enc = PcmEncoder::new(fmt).unwrap();
         let samples = vec![0.0f32; 960];
         let result = enc.encode(&AudioData::F32(samples)).unwrap();
         assert_eq!(result.data.len(), 960 * 2); // 16-bit = 2 bytes/sample
@@ -112,7 +124,7 @@ mod tests {
     #[test]
     fn wav_header_uses_padded_24_bit_alignment() {
         let fmt = SampleFormat::new(48000, 24, 2);
-        let enc = PcmEncoder::new(fmt);
+        let enc = PcmEncoder::new(fmt).unwrap();
         let block_align = u16::from_le_bytes([enc.header()[32], enc.header()[33]]);
         let byte_rate = u32::from_le_bytes([
             enc.header()[28],
@@ -127,7 +139,7 @@ mod tests {
     #[test]
     fn wav_header_fields_match_sample_format() {
         let fmt = SampleFormat::new(44_100, 16, 2);
-        let enc = PcmEncoder::new(fmt);
+        let enc = PcmEncoder::new(fmt).unwrap();
         let h = enc.header();
 
         // RIFF/WAVE/fmt/data tags.
@@ -148,7 +160,7 @@ mod tests {
     #[test]
     fn wav_header_uses_streaming_size_sentinels() {
         let fmt = SampleFormat::new(48_000, 16, 2);
-        let enc = PcmEncoder::new(fmt);
+        let enc = PcmEncoder::new(fmt).unwrap();
         let h = enc.header();
         assert_eq!(u32::from_le_bytes([h[4], h[5], h[6], h[7]]), 36);
         assert_eq!(u32::from_le_bytes([h[40], h[41], h[42], h[43]]), 0);
@@ -157,7 +169,7 @@ mod tests {
     #[test]
     fn pcm_passthrough_preserves_arbitrary_length_bytes() {
         let fmt = SampleFormat::new(48_000, 16, 2);
-        let mut enc = PcmEncoder::new(fmt);
+        let mut enc = PcmEncoder::new(fmt).unwrap();
         let pcm = vec![0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
         let out = enc.encode(&AudioData::Pcm(pcm.clone())).unwrap();
         assert_eq!(out.data, pcm);
@@ -166,11 +178,29 @@ mod tests {
     #[test]
     fn f32_input_with_unsupported_bits_returns_error() {
         let fmt = SampleFormat::new(48_000, 20, 2);
-        let mut enc = PcmEncoder::new(fmt);
+        let mut enc = PcmEncoder::new(fmt).unwrap();
         let err = match enc.encode(&AudioData::F32(vec![0.0, 1.0])) {
             Ok(_) => panic!("expected unsupported bit-depth error"),
             Err(e) => e,
         };
         assert!(err.to_string().contains("unsupported PCM bit depth"));
+    }
+
+    #[test]
+    fn new_rejects_zero_channel_or_zero_sample_size_formats() {
+        assert!(PcmEncoder::new(SampleFormat::new(48_000, 16, 0)).is_err());
+        assert!(PcmEncoder::new(SampleFormat::new(48_000, 0, 2)).is_err());
+    }
+
+    #[test]
+    fn new_rejects_block_align_overflow() {
+        // 24-bit is padded to 4 bytes, so this channel count overflows u16
+        // block_align.
+        let fmt = SampleFormat::new(48_000, 24, 20_000);
+        let err = match PcmEncoder::new(fmt) {
+            Ok(_) => panic!("expected block alignment overflow error"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("block alignment overflow"));
     }
 }

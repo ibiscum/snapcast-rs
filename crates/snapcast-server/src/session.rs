@@ -519,6 +519,7 @@ where
             }
             Ok(()) = routing_rx.changed() => {
                 let new = routing_rx.borrow().clone();
+                let mut can_apply = true;
                 if new.stream_id != routing.stream_id {
                     tracing::debug!(old = %routing.stream_id, new = %new.stream_id, "Stream switch");
                     if let Some(info) = ctx.codec_header_for(&new.stream_id).await {
@@ -533,9 +534,12 @@ where
                         writer.write_all(&frame).await.context("write codec header")?;
                     } else {
                         tracing::warn!(stream = %new.stream_id, client = %client_id, "No codec header registered for stream switch");
+                        can_apply = false;
                     }
                 }
-                routing = new;
+                if should_apply_routing_update(&routing, &new, can_apply) {
+                    routing = new;
+                }
             }
             msg = read_frame_from(&mut reader) => {
                 let msg = msg?;
@@ -601,6 +605,18 @@ fn should_send_chunk(
     }
     if !send_audio_to_muted && (routing.client_muted || routing.group_muted) {
         return false;
+    }
+    true
+}
+
+#[inline]
+fn should_apply_routing_update(
+    current: &SessionRouting,
+    next: &SessionRouting,
+    stream_switch_ready: bool,
+) -> bool {
+    if next.stream_id != current.stream_id {
+        return stream_switch_ready;
     }
     true
 }
@@ -827,6 +843,21 @@ mod tests {
             &routing("z1", false, false),
             true
         ));
+    }
+
+    #[test]
+    fn routing_update_requires_codec_header_for_stream_switch() {
+        let current = routing("z1", false, false);
+        let next = routing("z2", false, false);
+        assert!(!should_apply_routing_update(&current, &next, false));
+        assert!(should_apply_routing_update(&current, &next, true));
+    }
+
+    #[test]
+    fn routing_update_without_stream_switch_always_applies() {
+        let current = routing("z1", false, false);
+        let next = routing("z1", true, true);
+        assert!(should_apply_routing_update(&current, &next, false));
     }
 
     // ── build_routing ─────────────────────────────────────────

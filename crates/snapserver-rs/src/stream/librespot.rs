@@ -36,8 +36,8 @@ pub fn start(
     let password = uri.param("password").unwrap_or("").to_string();
     let cache = uri.param("cache").unwrap_or("").to_string();
     let volume = uri.param("volume").unwrap_or("100").to_string();
-    let normalize = uri.param("normalize").unwrap_or("false") == "true";
-    let autoplay = uri.param("autoplay").unwrap_or("false") == "true";
+    let normalize = parse_bool_param(&uri, "normalize", false)?;
+    let autoplay = parse_bool_param(&uri, "autoplay", false)?;
     let (args, log_args) = build_librespot_args(LibrespotArgInputs {
         devicename: &devicename,
         bitrate: &bitrate,
@@ -101,6 +101,17 @@ pub fn start(
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
     }))
+}
+
+fn parse_bool_param(uri: &StreamUri, key: &str, default: bool) -> Result<bool> {
+    let Some(value) = uri.param(key) else {
+        return Ok(default);
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => anyhow::bail!("invalid librespot {key} value '{other}': expected true or false"),
+    }
 }
 
 fn build_librespot_args(input: LibrespotArgInputs<'_>) -> (Vec<String>, Vec<String>) {
@@ -234,5 +245,24 @@ mod tests {
         assert!(parse_librespot_loaded_title("no metadata").is_none());
         assert!(parse_librespot_loaded_title("<x> loaded").is_none());
         assert!(parse_librespot_loaded_title("<> (100 ms) loaded").is_none());
+    }
+
+    #[test]
+    fn parse_bool_param_accepts_defaults_and_case_insensitive_values() {
+        let uri = StreamUri::parse("librespot:///librespot").unwrap();
+        assert!(!parse_bool_param(&uri, "normalize", false).unwrap());
+        assert!(parse_bool_param(&uri, "normalize", true).unwrap());
+
+        let uri = StreamUri::parse("librespot:///librespot?normalize=TrUe&autoplay=%20false%20")
+            .unwrap();
+        assert!(parse_bool_param(&uri, "normalize", false).unwrap());
+        assert!(!parse_bool_param(&uri, "autoplay", true).unwrap());
+    }
+
+    #[test]
+    fn parse_bool_param_rejects_invalid_values() {
+        let uri = StreamUri::parse("librespot:///librespot?normalize=1").unwrap();
+        let err = parse_bool_param(&uri, "normalize", false).unwrap_err();
+        assert!(err.to_string().contains("expected true or false"));
     }
 }

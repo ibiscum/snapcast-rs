@@ -6,6 +6,8 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
+use serde::de::Deserializer;
+use serde::ser::Serializer;
 
 /// Result of `Server.GetStatus`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -185,8 +187,7 @@ pub struct Stream {
 }
 
 /// Stream playback status.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum StreamStatus {
     /// No audio data flowing.
     #[default]
@@ -196,21 +197,50 @@ pub enum StreamStatus {
     /// Stream disabled by configuration.
     Disabled,
     /// Status not recognized.
-    ///
-    /// Note: serde enum deserialization remains strict; unknown wire strings
-    /// currently error unless custom deserialization is added. This variant is
-    /// primarily used by manual conversions such as [`From<&str>`].
     Unknown,
 }
 
 impl From<&str> for StreamStatus {
     fn from(s: &str) -> Self {
-        match s {
-            "playing" => Self::Playing,
-            "idle" => Self::Idle,
-            "disabled" => Self::Disabled,
-            _ => Self::Unknown,
+        if s.eq_ignore_ascii_case("playing") {
+            Self::Playing
+        } else if s.eq_ignore_ascii_case("idle") {
+            Self::Idle
+        } else if s.eq_ignore_ascii_case("disabled") {
+            Self::Disabled
+        } else {
+            Self::Unknown
         }
+    }
+}
+
+impl StreamStatus {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Playing => "playing",
+            Self::Disabled => "disabled",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl Serialize for StreamStatus {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for StreamStatus {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Ok(Self::from(value.as_str()))
     }
 }
 
@@ -317,19 +347,40 @@ mod tests {
         #[test]
         fn stream_status_from_str_maps_known_and_unknown() {
             assert_eq!(StreamStatus::from("playing"), StreamStatus::Playing);
+            assert_eq!(StreamStatus::from("PlAyInG"), StreamStatus::Playing);
             assert_eq!(StreamStatus::from("idle"), StreamStatus::Idle);
             assert_eq!(StreamStatus::from("disabled"), StreamStatus::Disabled);
             assert_eq!(StreamStatus::from("paused"), StreamStatus::Unknown);
         }
 
         #[test]
-        fn serde_unknown_stream_status_is_error() {
+        fn serde_unknown_stream_status_maps_to_unknown() {
             let stream = r#"{
                 "id":"s1",
                 "status":"paused",
                 "uri":{"raw":"tcp://localhost","scheme":"tcp"}
             }"#;
-            assert!(serde_json::from_str::<Stream>(stream).is_err());
+            let decoded: Stream = serde_json::from_str(stream).unwrap();
+            assert_eq!(decoded.status, StreamStatus::Unknown);
+        }
+
+        #[test]
+        fn unknown_status_string_is_consistent_for_manual_and_serde_paths() {
+            assert_eq!(StreamStatus::from("paused"), StreamStatus::Unknown);
+            let stream = r#"{
+                "id":"s1",
+                "status":"paused",
+                "uri":{"raw":"tcp://localhost","scheme":"tcp"}
+            }"#;
+            let decoded: Stream = serde_json::from_str(stream).unwrap();
+            assert_eq!(decoded.status, StreamStatus::Unknown);
+        }
+
+        #[test]
+        fn unknown_status_serializes_to_unknown() {
+            let status = StreamStatus::Unknown;
+            let encoded = serde_json::to_string(&status).unwrap();
+            assert_eq!(encoded, "\"unknown\"");
         }
 
         #[test]

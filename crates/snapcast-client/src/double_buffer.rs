@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-/// A fixed-capacity circular buffer that computes median over its contents.
+/// A fixed-capacity circular buffer that computes a median or centered mean.
 #[derive(Debug, Clone)]
 pub struct DoubleBuffer {
     buf: VecDeque<i64>,
@@ -78,6 +78,8 @@ impl DoubleBuffer {
     }
 
     /// Returns true if the buffer has reached capacity.
+    ///
+    /// A zero-capacity buffer is considered full.
     pub fn full(&self) -> bool {
         self.buf.len() >= self.capacity
     }
@@ -161,6 +163,15 @@ mod tests {
     }
 
     #[test]
+    fn median_with_zero_mean_count_falls_back_to_simple_median() {
+        let mut db = DoubleBuffer::new(10);
+        for v in [5, 1, 9] {
+            db.add(v);
+        }
+        assert_eq!(db.median(0), 5);
+    }
+
+    #[test]
     fn zero_capacity_stores_no_items() {
         let mut db = DoubleBuffer::new(0);
         assert!(db.full());
@@ -188,6 +199,14 @@ mod tests {
         db.add(i64::MAX);
         db.add(i64::MAX);
         assert_eq!(db.median(2), i64::MAX);
+    }
+
+    #[test]
+    fn median_mean_truncates_toward_zero() {
+        let mut db = DoubleBuffer::new(2);
+        db.add(-1);
+        db.add(0);
+        assert_eq!(db.median(2), 0);
     }
 
     #[test]

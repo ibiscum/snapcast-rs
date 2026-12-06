@@ -13,7 +13,7 @@ pub fn now_usec() -> i64 {
 /// *should* be played, not when it was read from the source.
 pub struct ChunkTimestamper {
     start_usec: i64,
-    samples_written: u64,
+    frames_written: u64,
     rate: u32,
 }
 
@@ -23,7 +23,7 @@ impl ChunkTimestamper {
         assert!(rate > 0, "sample rate must be > 0");
         Self {
             start_usec: now_usec(),
-            samples_written: 0,
+            frames_written: 0,
             rate,
         }
     }
@@ -31,21 +31,21 @@ impl ChunkTimestamper {
     /// Get the timestamp for the next chunk of `frames` frames.
     pub fn next(&mut self, frames: u32) -> i64 {
         let elapsed_usec =
-            ((self.samples_written as u128) * 1_000_000u128) / (self.rate as u128);
+            ((self.frames_written as u128) * 1_000_000u128) / (self.rate as u128);
         let elapsed_usec = if elapsed_usec > i64::MAX as u128 {
             i64::MAX
         } else {
             elapsed_usec as i64
         };
         let ts = self.start_usec.saturating_add(elapsed_usec);
-        self.samples_written += frames as u64;
+        self.frames_written = self.frames_written.saturating_add(frames as u64);
         ts
     }
 
     /// Reset the timestamper (e.g. on stream restart).
     pub fn reset(&mut self) {
         self.start_usec = now_usec();
-        self.samples_written = 0;
+        self.frames_written = 0;
     }
 }
 
@@ -78,7 +78,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_rewinds_the_sample_counter() {
+    fn reset_rewinds_the_frame_counter() {
         let mut ts = ChunkTimestamper::new(44_100);
         ts.next(44_100);
         ts.next(44_100);
@@ -108,8 +108,26 @@ mod tests {
     fn very_large_sample_counts_saturate_instead_of_wrapping() {
         let mut ts = ChunkTimestamper::new(48_000);
         ts.start_usec = i64::MAX - 10;
-        ts.samples_written = u64::MAX;
+        ts.frames_written = u64::MAX;
         let stamp = ts.next(0);
         assert_eq!(stamp, i64::MAX);
+    }
+
+    #[test]
+    fn frame_counter_saturates_instead_of_overflowing() {
+        let mut ts = ChunkTimestamper::new(48_000);
+        ts.frames_written = u64::MAX - 1;
+        let _ = ts.next(2);
+        assert_eq!(ts.frames_written, u64::MAX);
+        let _ = ts.next(1);
+        assert_eq!(ts.frames_written, u64::MAX);
+    }
+
+    #[test]
+    fn elapsed_time_saturates_when_frame_count_is_extreme() {
+        let mut ts = ChunkTimestamper::new(48_000);
+        ts.start_usec = 0;
+        ts.frames_written = u64::MAX;
+        assert_eq!(ts.next(0), i64::MAX);
     }
 }

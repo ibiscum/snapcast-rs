@@ -1,4 +1,4 @@
-//! Airplay stream reader — spawns shairport-sync, parses metadata from pipe.
+//! Airplay stream reader — spawns shairport-sync, parses metadata from stderr.
 
 use anyhow::{Result, ensure};
 use snapcast_proto::SampleFormat;
@@ -83,6 +83,7 @@ fn build_shairport_args(
     let port: u16 = port
         .parse()
         .map_err(|e| anyhow::anyhow!("invalid airplay port '{port}': {e}"))?;
+    ensure!(port != 0, "invalid airplay port '{port}': must be in 1..=65535");
 
     let mut args = vec![
         "--name".to_string(),
@@ -176,6 +177,12 @@ mod tests {
     }
 
     #[test]
+    fn build_shairport_args_rejects_zero_port() {
+        let err = build_shairport_args("Snapcast", "0", None).unwrap_err();
+        assert!(err.to_string().contains("must be in 1..=65535"));
+    }
+
+    #[test]
     fn build_shairport_args_omits_empty_password() {
         let (args, log_args) = build_shairport_args("Snapcast", "5000", Some("")).unwrap();
         assert!(!args.iter().any(|arg| arg == "--password"));
@@ -187,6 +194,17 @@ mod tests {
         let parsed = parse_airplay_metadata_line("[info] Artist: Massive Attack").unwrap();
         assert_eq!(parsed.0, "artist");
         assert_eq!(parsed.1, "Massive Attack");
+    }
+
+    #[test]
+    fn parse_airplay_metadata_line_extracts_title_and_album() {
+        let title = parse_airplay_metadata_line("Title: Teardrop").unwrap();
+        assert_eq!(title.0, "title");
+        assert_eq!(title.1, "Teardrop");
+
+        let album = parse_airplay_metadata_line("[meta] Album: Mezzanine").unwrap();
+        assert_eq!(album.0, "album");
+        assert_eq!(album.1, "Mezzanine");
     }
 
     #[test]

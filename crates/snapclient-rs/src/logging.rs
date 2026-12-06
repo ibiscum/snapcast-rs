@@ -62,6 +62,7 @@ fn convert_filter(filter: &str) -> Result<String> {
 ///
 /// A nonblank `RUST_LOG` overrides the provided filter. Invalid filters are errors.
 pub(crate) fn init(sink: &str, filter: &str) -> Result<()> {
+    let sink = sink.trim();
     let env_filter = match std::env::var("RUST_LOG") {
         Ok(value) if !value.trim().is_empty() => {
             EnvFilter::try_new(value.trim()).context("invalid RUST_LOG filter")?
@@ -80,7 +81,7 @@ pub(crate) fn init(sink: &str, filter: &str) -> Result<()> {
                 .with_writer(std::io::sink)
                 .init();
         }
-        "stdout" | "" => {
+        "stdout" => {
             tracing_subscriber::fmt()
                 .with_env_filter(env_filter)
                 .with_writer(std::io::stdout)
@@ -94,6 +95,10 @@ pub(crate) fn init(sink: &str, filter: &str) -> Result<()> {
         }
         s if s.starts_with("file:") => {
             let path = &s[5..];
+            anyhow::ensure!(
+                !path.trim().is_empty(),
+                "invalid log sink: file:<path> requires a non-empty path"
+            );
             let file = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -226,6 +231,22 @@ mod tests {
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr).contains("probe-info-event"),
                 writes_stderr
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_log_sinks_are_rejected_with_clear_diagnostics() {
+        for (sink, diagnostic) in [
+            ("", "invalid log sink"),
+            ("   ", "invalid log sink"),
+            ("file:", "file:<path> requires a non-empty path"),
+        ] {
+            let output = run_probe(sink, "*:info", None);
+            assert!(!output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+                "{output:?}"
             );
         }
     }

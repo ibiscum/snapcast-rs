@@ -31,20 +31,17 @@ impl ChunkDecryptor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     fn random_salt() -> [u8; 16] {
-        static SALT_COUNTER: AtomicU64 = AtomicU64::new(0);
-        let counter = SALT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let lo = counter.to_le_bytes();
-        let hi = counter.wrapping_mul(0x9E37_79B9_7F4A_7C15).to_le_bytes();
-        std::array::from_fn(|idx| if idx < 8 { lo[idx] } else { hi[idx - 8] })
+        let mut salt = [0u8; 16];
+        getrandom::fill(&mut salt).expect("OS RNG unavailable");
+        salt
     }
 
     fn random_nonce() -> [u8; CRYPTO_NONCE_LEN] {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let mut nonce = [0u8; CRYPTO_NONCE_LEN];
-        nonce[..8].copy_from_slice(&COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+        getrandom::fill(&mut nonce).expect("OS RNG unavailable");
         nonce
     }
 
@@ -101,8 +98,9 @@ mod tests {
     fn decrypt_roundtrip_empty_plaintext_succeeds() {
         let psk = "key";
         let salt = random_salt();
-        let nonce = [3u8; CRYPTO_NONCE_LEN];
+        let nonce = random_nonce();
         let chunk = encrypt_chunk(psk, &salt, nonce, b"");
+        assert_eq!(chunk.len(), CRYPTO_NONCE_LEN + CRYPTO_TAG_LEN);
 
         let dec = ChunkDecryptor::new(psk, &salt);
         let out = dec.decrypt(&chunk).unwrap();
@@ -127,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn decrypt_exact_minimum_length_is_rejected() {
+    fn decrypt_exact_minimum_length_invalid_frame_is_rejected() {
         let salt = random_salt();
         let dec = ChunkDecryptor::new("key", &salt);
         let frame = vec![0u8; CRYPTO_NONCE_LEN + CRYPTO_TAG_LEN];
@@ -151,7 +149,7 @@ mod tests {
     fn decrypt_with_tampered_ciphertext_fails() {
         let psk = "key";
         let salt = random_salt();
-        let nonce = [9u8; CRYPTO_NONCE_LEN];
+        let nonce = random_nonce();
         let plaintext = b"hello";
         let mut chunk = encrypt_chunk(psk, &salt, nonce, plaintext);
         chunk[CRYPTO_NONCE_LEN] ^= 0x01;
@@ -164,7 +162,7 @@ mod tests {
     fn decrypt_with_tampered_tag_fails() {
         let psk = "key";
         let salt = random_salt();
-        let nonce = [8u8; CRYPTO_NONCE_LEN];
+        let nonce = random_nonce();
         let plaintext = b"tag-check";
         let mut chunk = encrypt_chunk(psk, &salt, nonce, plaintext);
         let last = chunk.len() - 1;

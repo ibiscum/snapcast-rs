@@ -6,7 +6,7 @@ mod jsonrpc;
 mod notify;
 mod stream;
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
 use snapcast_server::{ServerCommand, ServerEvent, SnapServer};
 use std::collections::HashMap;
 
@@ -104,8 +104,48 @@ struct Cli {
     logfilter: String,
 }
 
+fn parse_cli_with_build_info() -> Cli {
+    let version: &'static str = Box::leak(version_with_compile_options().into_boxed_str());
+    let mut cmd = Cli::command();
+    cmd = cmd.version(version).long_version(version);
+    let matches = cmd.get_matches();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+}
+
+fn version_with_compile_options() -> String {
+    let options = compile_time_options();
+    if options.is_empty() {
+        env!("CARGO_PKG_VERSION").to_string()
+    } else {
+        format!(
+            "{}\ncompile-time options: {}",
+            env!("CARGO_PKG_VERSION"),
+            options.join(", ")
+        )
+    }
+}
+
+fn compile_time_options() -> Vec<&'static str> {
+    let mut options = Vec::new();
+    #[cfg(feature = "flac")]
+    options.push("feature=flac");
+    #[cfg(feature = "opus")]
+    options.push("feature=opus");
+    #[cfg(feature = "vorbis")]
+    options.push("feature=vorbis");
+    #[cfg(feature = "f32lz4")]
+    options.push("feature=f32lz4");
+    #[cfg(feature = "mdns")]
+    options.push("feature=mdns");
+    #[cfg(feature = "custom-protocol")]
+    options.push("feature=custom-protocol");
+    #[cfg(feature = "encryption")]
+    options.push("feature=encryption");
+    options
+}
+
 fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+    let cli = parse_cli_with_build_info();
 
     tracing_subscriber::fmt()
         .with_env_filter(&cli.logfilter)
@@ -504,6 +544,21 @@ async fn get_client_from_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_output_reports_compile_time_options_consistently() {
+        let version = version_with_compile_options();
+        let options = compile_time_options();
+        assert!(version.starts_with(env!("CARGO_PKG_VERSION")));
+        if options.is_empty() {
+            assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        } else {
+            assert!(version.contains("compile-time options: "));
+            for option in options {
+                assert!(version.contains(option), "{version}");
+            }
+        }
+    }
 
     #[test]
     fn status_payload_falls_back_to_empty_object() {

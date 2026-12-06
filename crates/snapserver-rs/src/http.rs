@@ -5,10 +5,11 @@ use std::sync::Arc;
 use anyhow::Result;
 use axum::Router;
 use axum::extract::State;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use axum::routing::get;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::auth::AuthConfig;
@@ -37,6 +38,10 @@ fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
         "id": id,
         "error": {"code": code, "message": message}
     })
+}
+
+fn parse_jsonrpc_request(input: &str) -> Result<Value, serde_json::Error> {
+    serde_json::from_str::<Map<String, Value>>(input).map(Value::Object)
 }
 
 async fn forward_unknown_event(
@@ -110,7 +115,7 @@ pub(crate) async fn run_http(cfg: HttpConfig) -> Result<()> {
 async fn http_jsonrpc_handler(
     State(app): State<AppState>,
     headers: axum::http::HeaderMap,
-    body: String,
+    body: Result<axum::Json<Map<String, Value>>, JsonRejection>,
 ) -> impl IntoResponse {
     let auth_header = headers
         .get(axum::http::header::AUTHORIZATION)
@@ -123,9 +128,10 @@ async fn http_jsonrpc_handler(
         ));
     }
 
-    let Ok(request) = serde_json::from_str::<Value>(&body) else {
+    let Ok(axum::Json(request)) = body else {
         return axum::Json(jsonrpc_error(Value::Null, -32700, "Parse error"));
     };
+    let request = Value::Object(request);
 
     match jsonrpc::handle_request(&request, &app.auth_config, &app.cmd_tx).await {
         RpcResult::Response {
@@ -163,7 +169,7 @@ async fn handle_ws(mut socket: WebSocket, app: AppState) {
                 let Some(Ok(msg)) = msg else { break };
                 let Message::Text(text) = msg else { continue };
 
-                let Ok(request) = serde_json::from_str::<Value>(&text) else {
+                let Ok(request) = parse_jsonrpc_request(&text) else {
                     let err = jsonrpc_error(Value::Null, -32700, "Parse error");
                     if socket.send(Message::Text(err.to_string().into())).await.is_err() { break }
                     continue;
@@ -222,6 +228,13 @@ mod tests {
     use super::*;
     use serde_json::json;
     use snapcast_server::ServerCommand;
+
+    #[test]
+    fn parse_jsonrpc_request_requires_object_payload() {
+        assert!(parse_jsonrpc_request(r#"{"jsonrpc":"2.0","method":"Server.GetStatus"}"#).is_ok());
+        assert!(parse_jsonrpc_request("[]").is_err());
+        assert!(parse_jsonrpc_request("null").is_err());
+    }
 
     // --- Test scaffolding -------------------------------------------------
     //

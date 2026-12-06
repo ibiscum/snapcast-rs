@@ -266,7 +266,7 @@ pub enum ServerEvent {
         /// Mute state.
         muted: bool,
     },
-    /// A stream's status changed (playing, idle, unknown).
+    /// A stream's status changed (playing, idle, disabled, unknown).
     StreamStatus {
         /// Stream identifier.
         stream_id: String,
@@ -527,6 +527,16 @@ mod tests {
                 .contains("invalid sample_format 'invalid-format' for stream 'bad-stream'")
         );
     }
+
+    #[tokio::test]
+    async fn serve_rejects_missing_streams_with_serve_guidance() {
+        let (mut server, _events) = SnapServer::new(ServerConfig::default());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let err = server.serve(listener).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("No streams configured"));
+        assert!(msg.contains("add_stream() before serve()"));
+    }
 }
 
 /// Per-stream configuration. If `None`, inherits from [`ServerConfig`].
@@ -707,7 +717,7 @@ impl SnapServer {
 
         anyhow::ensure!(
             !self.streams.is_empty(),
-            "No streams configured — call add_stream() before run()"
+            "No streams configured — call add_stream() before serve()"
         );
 
         tracing::info!(

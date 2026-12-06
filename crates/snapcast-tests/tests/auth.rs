@@ -3,6 +3,9 @@ use snapcast_server::auth::{Role, StaticAuthValidator, User};
 use snapcast_server::{ServerConfig, SnapServer};
 use snapcast_tests::spawn_serving;
 use std::sync::Arc;
+use tokio::sync::mpsc;
+
+const EVENT_TIMEOUT_MS: u64 = 2_000;
 
 fn auth_server_config() -> ServerConfig {
     ServerConfig {
@@ -19,6 +22,31 @@ fn auth_server_config() -> ServerConfig {
         ))),
         ..ServerConfig::default()
     }
+}
+
+fn spawn_client(config: ClientConfig) -> (
+    mpsc::Receiver<ClientEvent>,
+    mpsc::Sender<snapcast_client::ClientCommand>,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    let (mut client, events, _audio_rx) = SnapClient::new(config);
+    let cmd = client.command_sender();
+    let task = tokio::spawn(async move { client.run().await });
+    (events, cmd, task)
+}
+
+async fn stop_client(
+    cmd: mpsc::Sender<snapcast_client::ClientCommand>,
+    task: tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    cmd.send(snapcast_client::ClientCommand::Stop)
+        .await
+        .expect("failed to send stop command");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .expect("client task did not stop in time")
+        .expect("client task panicked");
+    result.expect("client task returned error");
 }
 
 #[tokio::test]
@@ -39,10 +67,10 @@ async fn auth_success() {
         }),
         ..ClientConfig::default()
     };
-    let (mut client, mut events, _audio_rx) = SnapClient::new(config);
-    tokio::spawn(async move { client.run().await.ok() });
+    let (mut events, cmd, task) = spawn_client(config);
 
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(2000);
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_millis(EVENT_TIMEOUT_MS);
     loop {
         match tokio::time::timeout_at(deadline, events.recv()).await {
             Ok(Some(ClientEvent::ServerSettings { .. })) => break, // success
@@ -50,6 +78,8 @@ async fn auth_success() {
             _ => panic!("Auth should have succeeded — timed out"),
         }
     }
+
+    stop_client(cmd, task).await;
 }
 
 #[tokio::test]
@@ -70,18 +100,16 @@ async fn auth_rejection() {
         }),
         ..ClientConfig::default()
     };
-    let (mut client, mut events, _audio_rx) = SnapClient::new(config);
-    tokio::spawn(async move { client.run().await.ok() });
+    let (mut events, cmd, task) = spawn_client(config);
 
     // Client should get Disconnected (server sends Error and drops connection)
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(2000);
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_millis(EVENT_TIMEOUT_MS);
     loop {
         match tokio::time::timeout_at(deadline, events.recv()).await {
             Ok(Some(ClientEvent::Disconnected { reason })) => {
                 assert!(
-                    reason.contains("401")
-                        || reason.contains("Unauthorized")
-                        || reason.contains("rejected"),
+                    reason.contains("Wrong password"),
                     "Expected auth rejection, got: {reason}"
                 );
                 break;
@@ -93,4 +121,42 @@ async fn auth_rejection() {
             _ => panic!("Timed out waiting for auth rejection"),
         }
     }
+
+    stop_client(cmd, task).await;
+}
+
+#[tokio::test]
+async fn auth_required_rejection_without_credentials() {
+    let (mut server, _events) = SnapServer::new(auth_server_config());
+    let _audio_tx = server.add_stream("default");
+    let port = spawn_serving(server).await;
+
+    let config = ClientConfig {
+        host: "127.0.0.1".into(),
+        port,
+        auth: None,
+        ..ClientConfig::default()
+    };
+    let (mut events, cmd, task) = spawn_client(config);
+
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_millis(EVENT_TIMEOUT_MS);
+    loop {
+        match tokio::time::timeout_at(deadline, events.recv()).await {
+            Ok(Some(ClientEvent::Disconnected { reason })) => {
+                assert!(
+                    reason.contains("Authentication required"),
+                    "Expected missing-credentials rejection, got: {reason}"
+                );
+                break;
+            }
+            Ok(Some(ClientEvent::ServerSettings { .. })) => {
+                panic!("Should not have received ServerSettings without credentials");
+            }
+            Ok(Some(_)) => continue,
+            _ => panic!("Timed out waiting for missing-credentials rejection"),
+        }
+    }
+
+    stop_client(cmd, task).await;
 }

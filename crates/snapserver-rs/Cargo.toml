@@ -24,7 +24,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 rust-ini = "0.21"
 jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
-tempfile = "3"
 axum = { version = "0.8.8", features = ["ws"] }
 tower-http = { version = "0.6.8", features = ["fs"] }
 astro-dnssd = { version = "0.3", optional = true }
@@ -38,3 +37,6 @@ f32lz4 = ["snapcast-server/f32lz4"]
 mdns = ["dep:astro-dnssd"]
 custom-protocol = ["snapcast-server/custom-protocol"]
 encryption = ["snapcast-server/encryption"]
+
+[dev-dependencies]
+tempfile = "3"

@@ -9,6 +9,14 @@
 use snapcast_client::{ClientConfig, ClientEvent, SnapClient};
 use snapcast_server::{ServerConfig, SnapServer};
 use snapcast_tests::{TestClient, expect_event, spawn_serving};
+use tokio::sync::mpsc;
+
+const EVENT_TIMEOUT_MS: u64 = 3_000;
+
+struct RunningClient {
+    client: TestClient,
+    task: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
 
 /// Start a server on a random port with an explicit codec and the default
 /// `48000:16:2` sample format. Returns the bound port.
@@ -29,7 +37,7 @@ async fn start_server_with_codec(codec: &str) -> u16 {
 /// Connect a client to `port`. Mirrors the harness `connect_client`, duplicated
 /// locally so this file does not depend on harness internals beyond the public
 /// `TestClient` struct.
-async fn connect(port: u16) -> TestClient {
+async fn connect(port: u16) -> RunningClient {
     let config = ClientConfig {
         host: "127.0.0.1".into(),
         port,
@@ -37,14 +45,29 @@ async fn connect(port: u16) -> TestClient {
     };
     let (mut client, events, audio_rx) = SnapClient::new(config);
     let cmd = client.command_sender();
-    tokio::spawn(async move {
-        client.run().await.ok();
-    });
-    TestClient {
-        events,
-        audio_rx,
-        cmd,
+    let task = tokio::spawn(async move { client.run().await });
+    RunningClient {
+        client: TestClient {
+            events,
+            audio_rx,
+            cmd,
+        },
+        task,
     }
+}
+
+async fn stop_client(
+    cmd: mpsc::Sender<snapcast_client::ClientCommand>,
+    task: tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    cmd.send(snapcast_client::ClientCommand::Stop)
+        .await
+        .expect("failed to send stop command");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .expect("client task did not stop in time")
+        .expect("client task panicked");
+    result.expect("client task returned error");
 }
 
 /// Drive one negotiation round: start a server pinned to `codec`, connect a
@@ -52,10 +75,11 @@ async fn connect(port: u16) -> TestClient {
 /// along with the configured `48000:16:2` sample format.
 async fn assert_negotiates(codec: &str) {
     let port = start_server_with_codec(codec).await;
-    let mut client = connect(port).await;
+    let mut running = connect(port).await;
+    let client = &mut running.client;
 
     let (negotiated_codec, rate, bits, channels) =
-        expect_event(&mut client.events, 3000, |e| match e {
+        expect_event(&mut client.events, EVENT_TIMEOUT_MS, |e| match e {
             ClientEvent::StreamStarted { codec, format } => {
                 Some((codec, format.rate(), format.bits(), format.channels()))
             }
@@ -87,6 +111,8 @@ async fn assert_negotiates(codec: &str) {
         bits, expected_bits,
         "unexpected decoded bit depth for codec {codec}"
     );
+
+    stop_client(client.cmd.clone(), running.task).await;
 }
 
 #[tokio::test]

@@ -28,6 +28,7 @@ fn valid_decoded_size(bytes: usize, frame_size: usize) -> bool {
 /// F32 LZ4 decoder.
 pub struct F32Lz4Decoder {
     sample_format: SampleFormat,
+    header_configured: bool,
     #[cfg(feature = "encryption")]
     decryptor: Option<crate::crypto::ChunkDecryptor>,
     #[cfg(feature = "encryption")]
@@ -78,12 +79,17 @@ impl Decoder for F32Lz4Decoder {
         }
 
         self.sample_format = SampleFormat::new(rate, bits, channels);
+        self.header_configured = true;
         tracing::info!(rate, channels, bits, "F32LZ4 decoder initialized");
         Ok(self.sample_format)
     }
 
     fn decode(&mut self, data: &mut Vec<u8>) -> Result<bool> {
         if data.is_empty() {
+            return Ok(false);
+        }
+        if !self.header_configured {
+            tracing::warn!("F32LZ4 decoder received chunk before codec header");
             return Ok(false);
         }
 
@@ -149,6 +155,7 @@ impl Decoder for F32Lz4Decoder {
 pub fn create(encryption_psk: Option<&str>) -> F32Lz4Decoder {
     F32Lz4Decoder {
         sample_format: SampleFormat::default(),
+        header_configured: false,
         decryptor: None,
         encryption_psk: encryption_psk.map(String::from),
     }
@@ -159,6 +166,7 @@ pub fn create(encryption_psk: Option<&str>) -> F32Lz4Decoder {
 pub fn create() -> F32Lz4Decoder {
     F32Lz4Decoder {
         sample_format: SampleFormat::default(),
+        header_configured: false,
     }
 }
 
@@ -182,6 +190,12 @@ mod tests {
         h
     }
 
+    fn random_bytes(len: usize) -> Vec<u8> {
+        let mut bytes = vec![0u8; len];
+        getrandom::fill(&mut bytes).expect("OS RNG unavailable");
+        bytes
+    }
+
     fn plain_decoder() -> F32Lz4Decoder {
         #[cfg(feature = "encryption")]
         let decoder = create(None);
@@ -193,7 +207,8 @@ mod tests {
     fn encrypted_header_payload(rate: u32) -> Vec<u8> {
         let mut header = valid_header_payload(rate, 2, 32);
         header.extend_from_slice(F32LZ4_ENC_MARKER);
-        header.resize(F32LZ4_ENC_HEADER_LEN, 7);
+        header.extend_from_slice(&random_bytes(snapcast_proto::f32lz4::F32LZ4_SALT_LEN));
+        debug_assert_eq!(header.len(), F32LZ4_ENC_HEADER_LEN);
         header
     }
 
@@ -224,7 +239,7 @@ mod tests {
         let mut dec = create(None);
         #[cfg(not(feature = "encryption"))]
         let mut dec = create();
-        let header = mk_header(vec![0u8; F32LZ4_HEADER_LEN - 1]);
+        let header = mk_header(random_bytes(F32LZ4_HEADER_LEN - 1));
         assert!(dec.set_header(&header).is_err());
     }
 
@@ -261,6 +276,15 @@ mod tests {
         let mut data = lz4_flex::compress_prepend_size(&[1u8; 8]);
         data.truncate(data.len() - 1);
         assert!(!dec.decode(&mut data).unwrap());
+    }
+
+    #[test]
+    fn decode_before_header_returns_false_and_preserves_input() {
+        let mut dec = plain_decoder();
+        let original = lz4_flex::compress_prepend_size(&[1u8; 8]);
+        let mut data = original.clone();
+        assert!(!dec.decode(&mut data).unwrap());
+        assert_eq!(data, original);
     }
 
     #[test]
