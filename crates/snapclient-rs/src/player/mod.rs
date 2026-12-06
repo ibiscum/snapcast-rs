@@ -1,4 +1,4 @@
-//! Audio output — cpal callback reads from Stream directly.
+//! Audio output backends.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +18,7 @@ pub async fn play_audio(
     stream: Arc<Mutex<Stream>>,
     time_provider: Arc<Mutex<TimeProvider>>,
     volume: Arc<VolumeState>,
+    player_name: String,
     soundcard: String,
     mut stop: watch::Receiver<()>,
 ) {
@@ -55,14 +56,16 @@ pub async fn play_audio(
         let tp_clone = Arc::clone(&time_provider);
         let vol_clone = Arc::clone(&volume);
         let worker_stop = stop.clone();
+        let player_selector = player_name.clone();
         let soundcard_selector = soundcard.clone();
         let result = tokio::task::spawn_blocking(move || {
-            run_cpal(
+            run_backend(
                 stream_clone,
                 tp_clone,
                 format,
                 encoding,
                 vol_clone,
+                &player_selector,
                 &soundcard_selector,
                 worker_stop,
             )
@@ -87,6 +90,34 @@ pub async fn play_audio(
             _ = stop.changed() => return,
             _ = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
+    }
+}
+
+fn run_backend(
+    stream: Arc<Mutex<Stream>>,
+    time_provider: Arc<Mutex<TimeProvider>>,
+    format: snapcast_proto::SampleFormat,
+    encoding: SampleEncoding,
+    volume: Arc<VolumeState>,
+    player_name: &str,
+    soundcard: &str,
+    stop: watch::Receiver<()>,
+) -> anyhow::Result<()> {
+    match player_name {
+        "" | "cpal" => run_cpal(stream, time_provider, format, encoding, volume, soundcard, stop),
+        "alsa" => {
+            #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+            {
+                run_alsa(stream, time_provider, format, encoding, volume, soundcard, stop)
+            }
+            #[cfg(not(all(target_os = "linux", feature = "alsa-backend")))]
+            {
+                anyhow::bail!(
+                    "ALSA backend is unavailable in this build; use --player cpal or rebuild with feature `alsa-backend` on Linux"
+                )
+            }
+        }
+        other => anyhow::bail!("unsupported player backend: {other}"),
     }
 }
 
@@ -322,16 +353,183 @@ fn run_cpal(
     )
 }
 
+#[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+fn run_alsa(
+    stream: Arc<Mutex<Stream>>,
+    time_provider: Arc<Mutex<TimeProvider>>,
+    format: snapcast_proto::SampleFormat,
+    encoding: SampleEncoding,
+    volume: Arc<VolumeState>,
+    soundcard: &str,
+    stop: watch::Receiver<()>,
+) -> anyhow::Result<()> {
+    use alsa::pcm::{Access, Format, HwParams, PCM};
+    use alsa::{Direction, ValueOr};
+
+    let device_name = match parse_soundcard_selector(soundcard)? {
+        SoundcardSelector::Default => "default".to_string(),
+        SoundcardSelector::Index(idx) => {
+            anyhow::bail!(
+                "ALSA backend does not support --soundcard index selection ({idx}); use an ALSA PCM name such as 'default' or 'hw:0,0'"
+            )
+        }
+        SoundcardSelector::Name(name) => name.to_string(),
+    };
+
+    let pcm = PCM::new(&device_name, Direction::Playback, false)?;
+    let hwp = HwParams::any(&pcm)?;
+    hwp.set_access(Access::RWInterleaved)?;
+    hwp.set_format(Format::float())?;
+    hwp.set_channels(u32::from(format.channels()))?;
+    hwp.set_rate(format.rate(), ValueOr::Nearest)?;
+    let _ = hwp.set_period_time_near(20_000, ValueOr::Nearest);
+    let _ = hwp.set_buffer_time_near(200_000, ValueOr::Nearest);
+    pcm.hw_params(&hwp)?;
+    pcm.prepare()?;
+
+    let io = pcm.io_f32()?;
+    let device_rate = hwp.get_rate()?;
+    let device_channels = usize::try_from(hwp.get_channels()?).unwrap_or(0);
+    anyhow::ensure!(device_channels > 0, "ALSA reported zero output channels");
+    let period_frames = usize::try_from(hwp.get_period_size()?)
+        .unwrap_or(1024)
+        .max(64);
+
+    #[cfg(feature = "resampler")]
+    let mut resampler = if device_rate != format.rate() {
+        tracing::warn!(
+            backend = "alsa",
+            input_rate = format.rate(),
+            output_rate = device_rate,
+            "Resampling audio"
+        );
+        let device_format = snapcast_proto::SampleFormat::new(device_rate, 32, device_channels as u16);
+        PlaybackResampler::new(format, device_format, encoding)?
+    } else {
+        None
+    };
+
+    #[cfg(not(feature = "resampler"))]
+    anyhow::ensure!(
+        device_rate == format.rate(),
+        "ALSA backend selected {} Hz output for {} Hz stream; enable `resampler` feature or choose a compatible ALSA device",
+        device_rate,
+        format.rate()
+    );
+
+    let mut output = vec![0.0f32; period_frames * device_channels];
+    let mut pcm_buf: Vec<u8> = Vec::new();
+
+    run_output(
+        &stop,
+        || {
+            tracing::info!(
+                backend = "alsa",
+                device = %device_name,
+                rate = device_rate,
+                channels = device_channels,
+                "Audio playback started"
+            );
+            #[cfg(target_os = "linux")]
+            crate::notify_status(&format!("Playing {device_rate} Hz/{device_channels} ch"));
+
+            while matches!(stop.has_changed(), Ok(false)) {
+                let buffer_dac_usec = (period_frames as i64 * 1_000_000) / i64::from(device_rate);
+                let server_now = {
+                    let tp = time_provider.lock().unwrap_or_else(|e| e.into_inner());
+                    now_usec() + tp.diff_to_server_usec()
+                };
+                let mut s = stream.lock().unwrap_or_else(|e| e.into_inner());
+                let current_format = s.format();
+                let current_encoding = s.encoding();
+                if current_format != format || current_encoding != encoding {
+                    return Ok(());
+                }
+
+                #[cfg(feature = "resampler")]
+                if let Some(ref mut r) = resampler {
+                    drop(s);
+                    r.fill(&mut output, |pcm, frames, offset_usec| {
+                        pcm.fill(0);
+                        let mut stream_guard = stream.lock().unwrap_or_else(|e| e.into_inner());
+                        if stream_guard.format() == format && stream_guard.encoding() == encoding {
+                            stream_guard.get_player_chunk_or_silence(
+                                server_now,
+                                buffer_dac_usec + offset_usec,
+                                pcm,
+                                frames,
+                            );
+                        }
+                    })?;
+                } else {
+                    let frame_size = current_format.frame_size() as usize;
+                    if frame_size == 0 {
+                        output.fill(0.0);
+                    } else {
+                        pcm_buf.resize(period_frames * frame_size, 0);
+                        s.get_player_chunk_or_silence(
+                            server_now,
+                            buffer_dac_usec,
+                            &mut pcm_buf,
+                            period_frames as u32,
+                        );
+                        drop(s);
+                        write_samples_to_output(&mut output, &pcm_buf, current_format, current_encoding);
+                    }
+                }
+                #[cfg(not(feature = "resampler"))]
+                {
+                    let frame_size = current_format.frame_size() as usize;
+                    if frame_size == 0 {
+                        output.fill(0.0);
+                    } else {
+                        pcm_buf.resize(period_frames * frame_size, 0);
+                        s.get_player_chunk_or_silence(
+                            server_now,
+                            buffer_dac_usec,
+                            &mut pcm_buf,
+                            period_frames as u32,
+                        );
+                        drop(s);
+                        write_samples_to_output(&mut output, &pcm_buf, current_format, current_encoding);
+                    }
+                }
+
+                apply_software_volume(&mut output, volume.gain());
+
+                let mut offset = 0usize;
+                while offset < output.len() {
+                    match io.writei(&output[offset..]) {
+                        Ok(written_frames) => offset += written_frames * device_channels,
+                        Err(err) if matches!(err.errno(), libc::EPIPE | libc::ESTRPIPE) => {
+                            tracing::warn!(backend = "alsa", error = %err, "Audio stream xrun");
+                            pcm.prepare()?;
+                            break;
+                        }
+                        Err(err) => return Err(err.into()),
+                    }
+                }
+            }
+            Ok(())
+        },
+        || {},
+        || {
+            let s = stream.lock().unwrap_or_else(|e| e.into_inner());
+            s.format() == format && s.encoding() == encoding
+        },
+    )
+}
+
 fn run_output(
     stop: &watch::Receiver<()>,
     play: impl FnOnce() -> anyhow::Result<()>,
     started: impl FnOnce(),
     format_matches: impl Fn() -> bool,
 ) -> anyhow::Result<()> {
-    if stop.has_changed().is_ok() {
+    if matches!(stop.has_changed(), Ok(false)) {
         play()?;
         started();
-        while stop.has_changed().is_ok() && format_matches() {
+        while matches!(stop.has_changed(), Ok(false)) && format_matches() {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -434,6 +632,12 @@ fn write_samples_to_output(
     format: snapcast_proto::SampleFormat,
     encoding: SampleEncoding,
 ) {
+    #[inline]
+    fn normalize_signed(sample: i32, positive_max: i32) -> f32 {
+        ((sample as f64) / (positive_max as f64))
+            .clamp(-1.0, 1.0) as f32
+    }
+
     output.fill(0.0);
     match encoding {
         SampleEncoding::Float32 => {
@@ -456,7 +660,10 @@ fn write_samples_to_output(
                     .take(output.len())
                     .enumerate()
                 {
-                    output[i] = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / i16::MAX as f32;
+                    output[i] = normalize_signed(
+                        i16::from_le_bytes([chunk[0], chunk[1]]) as i32,
+                        i16::MAX as i32,
+                    );
                 }
             }
             24 => {
@@ -467,8 +674,10 @@ fn write_samples_to_output(
                     .take(output.len())
                     .enumerate()
                 {
-                    output[i] = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f32
-                        / snapcast_proto::PCM_24BIT_MAX;
+                    output[i] = normalize_signed(
+                        i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                        snapcast_proto::PCM_24BIT_MAX as i32,
+                    );
                 }
             }
             32 => {
@@ -479,8 +688,10 @@ fn write_samples_to_output(
                     .take(output.len())
                     .enumerate()
                 {
-                    output[i] = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f32
-                        / i32::MAX as f32;
+                    output[i] = normalize_signed(
+                        i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                        i32::MAX,
+                    );
                 }
             }
             _ => output.fill(0.0),
@@ -520,6 +731,39 @@ mod tests {
             .expect("audio worker should exit even though its format has not changed")
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_output_worker_exits_when_stop_signal_changes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (stop, receiver) = watch::channel(());
+        let (started, output_started) = tokio::sync::oneshot::channel();
+        let format_matches = Arc::new(AtomicBool::new(true));
+        let worker_format = Arc::clone(&format_matches);
+        let worker = tokio::task::spawn_blocking(move || {
+            run_output(
+                &receiver,
+                || Ok(()),
+                || {
+                    let _ = started.send(());
+                },
+                || worker_format.load(Ordering::Relaxed),
+            )
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        tokio::time::timeout_at(deadline, output_started)
+            .await
+            .expect("playback worker never reported started")
+            .expect("start marker channel closed unexpectedly");
+
+        stop.send(()).expect("failed to signal stop");
+        let stopped = tokio::time::timeout_at(deadline, worker)
+            .await
+            .expect("audio worker should exit after stop signal change")
+            .expect("worker task panicked");
+        format_matches.store(false, Ordering::Relaxed);
+        stopped.expect("audio worker returned an unexpected error");
     }
 
     #[test]
@@ -636,7 +880,36 @@ mod tests {
         let mut out = [0.0; 2];
         write_samples_to_output(&mut out, &input, fmt, SampleEncoding::PcmInt);
         assert!((out[0] - 1.0).abs() < 1e-6);
-        assert!((out[1] + 1.0).abs() < 1e-4);
+        assert!((out[1] + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pcm_integer_extrema_are_clamped_to_unit_range() {
+        let mut out = [0.0; 2];
+
+        let fmt16 = snapcast_proto::SampleFormat::new(48_000, 16, 2);
+        let input16: Vec<u8> = [i16::MIN, i16::MAX]
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        write_samples_to_output(&mut out, &input16, fmt16, SampleEncoding::PcmInt);
+        assert_eq!(out, [-1.0, 1.0]);
+
+        let fmt24 = snapcast_proto::SampleFormat::new(48_000, 24, 2);
+        let input24: Vec<u8> = [-8_388_608_i32, 8_388_607_i32]
+            .into_iter()
+            .flat_map(i32::to_le_bytes)
+            .collect();
+        write_samples_to_output(&mut out, &input24, fmt24, SampleEncoding::PcmInt);
+        assert_eq!(out, [-1.0, 1.0]);
+
+        let fmt32 = snapcast_proto::SampleFormat::new(48_000, 32, 2);
+        let input32: Vec<u8> = [i32::MIN, i32::MAX]
+            .into_iter()
+            .flat_map(i32::to_le_bytes)
+            .collect();
+        write_samples_to_output(&mut out, &input32, fmt32, SampleEncoding::PcmInt);
+        assert_eq!(out, [-1.0, 1.0]);
     }
 
     #[test]
@@ -676,6 +949,47 @@ mod tests {
         let mut out = [0.1, -0.2];
         write_samples_to_output(&mut out, &input, fmt, SampleEncoding::PcmInt);
         assert_eq!(out, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn unknown_backend_is_rejected() {
+        let (_tx, stop) = watch::channel(());
+        let stream = Arc::new(Mutex::new(Stream::new(snapcast_proto::SampleFormat::default())));
+        let tp = Arc::new(Mutex::new(TimeProvider::new()));
+        let volume = VolumeState::new();
+        let err = run_backend(
+            stream,
+            tp,
+            snapcast_proto::SampleFormat::new(48_000, 16, 2),
+            SampleEncoding::PcmInt,
+            volume,
+            "bogus",
+            "default",
+            stop,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unsupported player backend"));
+    }
+
+    #[cfg(not(all(target_os = "linux", feature = "alsa-backend")))]
+    #[test]
+    fn alsa_backend_requires_feature_and_linux() {
+        let (_tx, stop) = watch::channel(());
+        let stream = Arc::new(Mutex::new(Stream::new(snapcast_proto::SampleFormat::default())));
+        let tp = Arc::new(Mutex::new(TimeProvider::new()));
+        let volume = VolumeState::new();
+        let err = run_backend(
+            stream,
+            tp,
+            snapcast_proto::SampleFormat::new(48_000, 16, 2),
+            SampleEncoding::PcmInt,
+            volume,
+            "alsa",
+            "default",
+            stop,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("ALSA backend is unavailable"));
     }
 
     #[cfg(feature = "resampler")]

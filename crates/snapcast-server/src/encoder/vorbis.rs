@@ -41,6 +41,47 @@ impl VorbisEncoder {
             warned: false,
         })
     }
+
+    fn deinterleave_pcm_to_channels(&self, pcm: &[u8], channels: usize) -> Result<Vec<Vec<f32>>> {
+        let sample_size = self.format.sample_size() as usize;
+        if sample_size == 0 {
+            bail!("invalid sample size: 0 bytes");
+        }
+        let frame_size = sample_size * channels;
+        let aligned = pcm.len() - pcm.len() % frame_size.max(1);
+        let pcm = &pcm[..aligned];
+        let total_samples = pcm.len() / sample_size;
+        let frames = total_samples / channels;
+        let mut bufs = vec![Vec::with_capacity(frames); channels];
+        let bits = self.format.bits();
+        let scale = match bits {
+            16 => 1.0 / 32768.0,
+            24 => 1.0 / snapcast_proto::PCM_24BIT_MAX,
+            32 => 1.0 / 2_147_483_648.0,
+            _ => bail!("unsupported sample size: {sample_size}"),
+        };
+        match sample_size {
+            2 => {
+                for (i, chunk) in pcm.as_chunks::<2>().0.iter().enumerate() {
+                    let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 * scale;
+                    bufs[i % channels].push(s);
+                }
+            }
+            4 => {
+                for (i, chunk) in pcm.as_chunks::<4>().0.iter().enumerate() {
+                    let sample_i32 = if bits == 24 {
+                        let sign = if chunk[2] & 0x80 != 0 { 0xFF } else { 0x00 };
+                        i32::from_le_bytes([chunk[0], chunk[1], chunk[2], sign])
+                    } else {
+                        i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+                    };
+                    bufs[i % channels].push(sample_i32 as f32 * scale);
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(bufs)
+    }
 }
 
 impl Encoder for VorbisEncoder {
@@ -79,40 +120,7 @@ impl Encoder for VorbisEncoder {
                         "PCM input requires scaling to f32 — consider sending F32 directly"
                     );
                 }
-                let sample_size = self.format.sample_size() as usize;
-                if sample_size == 0 {
-                    bail!("invalid sample size: 0 bytes");
-                }
-                let frame_size = sample_size * channels;
-                let aligned = pcm.len() - pcm.len() % frame_size.max(1);
-                let pcm = &pcm[..aligned];
-                let total_samples = pcm.len() / sample_size;
-                let frames = total_samples / channels;
-                let mut bufs = vec![Vec::with_capacity(frames); channels];
-                let scale = match self.format.bits() {
-                    16 => 1.0 / 32768.0,
-                    24 => 1.0 / snapcast_proto::PCM_24BIT_MAX,
-                    32 => 1.0 / 2_147_483_648.0,
-                    _ => bail!("unsupported sample size: {sample_size}"),
-                };
-                match sample_size {
-                    2 => {
-                        for (i, chunk) in pcm.as_chunks::<2>().0.iter().enumerate() {
-                            let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 * scale;
-                            bufs[i % channels].push(s);
-                        }
-                    }
-                    4 => {
-                        for (i, chunk) in pcm.as_chunks::<4>().0.iter().enumerate() {
-                            let s = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
-                                as f32
-                                * scale;
-                            bufs[i % channels].push(s);
-                        }
-                    }
-                    _ => unreachable!(),
-                }
-                bufs
+                self.deinterleave_pcm_to_channels(pcm, channels)?
             }
         };
 
@@ -194,5 +202,26 @@ mod tests {
         let pcm = vec![0u8; 4 * 100 + 1];
         let out = enc.encode(&AudioData::Pcm(pcm)).unwrap();
         assert!(!out.data.is_empty());
+    }
+
+    #[test]
+    fn deinterleave_24bit_ignores_noisy_padded_byte() {
+        let enc = VorbisEncoder::new(SampleFormat::new(48_000, 24, 2), "").unwrap();
+        let clean = vec![
+            0x01, 0x00, 0x00, 0x00, // +1
+            0xFF, 0xFF, 0x7F, 0x00, // +max 24-bit
+            0x00, 0x00, 0x80, 0xFF, // -min 24-bit
+            0x00, 0x00, 0x00, 0x00, // 0
+        ];
+        let noisy = vec![
+            0x01, 0x00, 0x00, 0xEE, // same packed 24-bit value, noisy pad
+            0xFF, 0xFF, 0x7F, 0xCC, // same packed 24-bit value, noisy pad
+            0x00, 0x00, 0x80, 0x22, // same packed 24-bit value, noisy pad
+            0x00, 0x00, 0x00, 0x99, // same packed 24-bit value, noisy pad
+        ];
+
+        let clean_bufs = enc.deinterleave_pcm_to_channels(&clean, 2).unwrap();
+        let noisy_bufs = enc.deinterleave_pcm_to_channels(&noisy, 2).unwrap();
+        assert_eq!(clean_bufs, noisy_bufs);
     }
 }

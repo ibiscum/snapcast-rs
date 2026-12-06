@@ -37,7 +37,7 @@ impl ChunkEncryptor {
     /// bytes are zero.
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, chacha20poly1305::Error> {
         let nonce_bytes = make_counter_nonce(self.counter);
-        self.counter += 1;
+        self.counter = self.counter.wrapping_add(1);
 
         let nonce = Nonce::from(nonce_bytes);
         let ciphertext = self.cipher.encrypt(&nonce, plaintext)?;
@@ -167,5 +167,21 @@ mod tests {
         assert_eq!(encrypted.len(), CRYPTO_NONCE_LEN + CRYPTO_TAG_LEN);
         let decrypted = dec.decrypt(&encrypted).unwrap();
         assert!(decrypted.is_empty());
+    }
+
+    #[test]
+    fn counter_wraps_without_panicking_and_restarts_nonce_sequence() {
+        let salt = b"counter-wrap";
+        let mut enc = ChunkEncryptor::new("key", salt);
+        enc.counter = u64::MAX;
+
+        let last = enc.encrypt(b"last-before-wrap").unwrap();
+        let wrapped = enc.encrypt(b"first-after-wrap").unwrap();
+
+        let last_counter = u64::from_le_bytes(last[..8].try_into().unwrap());
+        let wrapped_counter = u64::from_le_bytes(wrapped[..8].try_into().unwrap());
+
+        assert_eq!(last_counter, u64::MAX);
+        assert_eq!(wrapped_counter, 0);
     }
 }

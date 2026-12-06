@@ -47,14 +47,16 @@ async fn encrypted_f32lz4_end_to_end() {
     }
 
     let samples: Vec<f32> = (0..960).map(|i| (i as f32 / 960.0) * 2.0 - 1.0).collect();
+    let mut ts = 1_000_000;
     for _ in 0..5 {
         audio_tx
             .send(snapcast_server::AudioFrame {
                 data: snapcast_server::AudioData::F32(samples.clone()),
-                timestamp_usec: 0,
+                timestamp_usec: ts,
             })
             .await
             .unwrap();
+        ts += 10_000;
     }
 
     let frame = tokio::time::timeout(Duration::from_secs(2), audio_rx.recv())
@@ -95,7 +97,11 @@ async fn wrong_key_drops_encrypted_audio() {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(2000);
     loop {
         match tokio::time::timeout_at(deadline, events.recv()).await {
-            Ok(Some(ClientEvent::StreamStarted { .. })) => break, // connected OK
+            Ok(Some(ClientEvent::StreamStarted { codec, format })) => {
+                assert_eq!(codec, "f32lz4");
+                assert_eq!(format, SampleFormat::new(48_000, 32, 2));
+                break;
+            } // connected OK
             Ok(Some(_)) => continue,
             _ => panic!("Timed out — client should still connect with wrong key"),
         }
@@ -131,6 +137,49 @@ async fn wrong_key_drops_encrypted_audio() {
             () = &mut deadline => break,
         }
     }
+    stop_client(cmd, client_task).await;
+}
+
+#[tokio::test]
+async fn missing_key_rejects_encrypted_stream() {
+    let server_config = ServerConfig {
+        codec: "f32lz4".into(),
+        encryption_psk: Some("server-key".into()),
+        ..ServerConfig::default()
+    };
+    let (mut server, _events) = SnapServer::new(server_config);
+    let _audio_tx = server.add_stream("default");
+    let port = spawn_serving(server).await;
+
+    // No client key configured: encrypted codec header must be rejected.
+    let client_config = ClientConfig {
+        host: "127.0.0.1".into(),
+        port,
+        encryption_psk: None,
+        ..ClientConfig::default()
+    };
+    let (mut client, mut events, _audio_rx) = SnapClient::new(client_config);
+    let cmd = client.command_sender();
+    let client_task = tokio::spawn(async move { client.run().await });
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(2000);
+    loop {
+        match tokio::time::timeout_at(deadline, events.recv()).await {
+            Ok(Some(ClientEvent::Disconnected { reason })) => {
+                assert!(
+                    reason.contains("no encryption_psk configured"),
+                    "expected missing-key rejection, got: {reason}"
+                );
+                break;
+            }
+            Ok(Some(ClientEvent::StreamStarted { .. })) => {
+                panic!("missing-key client must not start encrypted stream");
+            }
+            Ok(Some(_)) => continue,
+            _ => panic!("Timed out waiting for missing-key rejection"),
+        }
+    }
+
     stop_client(cmd, client_task).await;
 }
 

@@ -35,6 +35,7 @@ tls = ["snapcast-client/tls"]
 resampler = ["snapcast-client/resampler"]
 custom-protocol = ["snapcast-client/custom-protocol"]
 encryption = ["snapcast-client/encryption"]
+alsa-backend = []
 
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = { workspace = true }

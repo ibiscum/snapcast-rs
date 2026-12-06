@@ -61,7 +61,7 @@ pub(crate) fn create(config: &EncoderConfig) -> Result<Box<dyn Encoder>> {
     } = config;
     let format = *format;
     match codec.as_str() {
-        snapcast_proto::CODEC_PCM => Ok(Box::new(pcm::PcmEncoder::new(format))),
+        snapcast_proto::CODEC_PCM => Ok(Box::new(pcm::PcmEncoder::new(format)?)),
         #[cfg(feature = "flac")]
         snapcast_proto::CODEC_FLAC => Ok(Box::new(flac::FlacEncoder::new(format, options)?)),
         #[cfg(feature = "opus")]
@@ -134,7 +134,9 @@ pub(crate) fn pcm_to_f32(pcm: &[u8], bits: u16) -> Result<Vec<f32>> {
             .0
             .iter()
             .map(|c| {
-                i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32 / snapcast_proto::PCM_24BIT_MAX
+                let sign = if c[2] & 0x80 != 0 { 0xFF } else { 0x00 };
+                i32::from_le_bytes([c[0], c[1], c[2], sign]) as f32
+                    / snapcast_proto::PCM_24BIT_MAX
             })
             .collect(),
         32 => pcm
@@ -244,6 +246,19 @@ mod tests {
         let pcm24 = [0x01, 0x02, 0x03, 0x04, 0xFF];
         let out24 = pcm_to_f32(&pcm24, 24).unwrap();
         assert_eq!(out24.len(), 1);
+    }
+
+    #[test]
+    fn pcm_to_f32_24bit_ignores_noisy_padded_byte() {
+        let with_clean_pad = [0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x7F, 0x00];
+        let with_noisy_pad = [0x01, 0x00, 0x00, 0xEE, 0xFF, 0xFF, 0x7F, 0xCC];
+
+        let clean = pcm_to_f32(&with_clean_pad, 24).unwrap();
+        let noisy = pcm_to_f32(&with_noisy_pad, 24).unwrap();
+
+        assert_eq!(clean.len(), 2);
+        assert_eq!(noisy.len(), 2);
+        assert_eq!(clean, noisy);
     }
 
     #[test]

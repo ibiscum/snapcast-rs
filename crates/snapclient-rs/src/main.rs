@@ -117,10 +117,11 @@ fn main() -> anyhow::Result<()> {
         let (mut client, events, audio_rx) = SnapClient::new(config);
         let cmd = client.command_sender();
 
-        // Audio output: cpal callback reads from Stream directly
+        // Audio output backend reads from Stream directly.
         let player_stream = std::sync::Arc::clone(&client.stream);
         let player_tp = std::sync::Arc::clone(&client.time_provider);
         let player_vol = volume_state.clone();
+        let player_name = settings.player.player_name.clone();
         let soundcard = settings.player.pcm_device.name.clone();
         let (stop_player, player_stop) = tokio::sync::watch::channel(());
         let mut player_task = tokio::spawn(player::play_audio(
@@ -128,6 +129,7 @@ fn main() -> anyhow::Result<()> {
             player_stream,
             player_tp,
             player_vol,
+            player_name,
             soundcard,
             player_stop,
         ));
@@ -240,11 +242,11 @@ fn notify_status(status: &str) {
 }
 
 fn list_devices(player: &str) -> anyhow::Result<()> {
-    let player_name = player.split(':').next().unwrap_or("");
+    let player_name = player_backend_for_listing(player);
 
     #[cfg(target_os = "linux")]
     {
-        if !matches!(player_name, "" | "cpal" | "alsa" | "pulse" | "pipewire") {
+        if !matches!(player_name, "" | "cpal" | "alsa") {
             println!(
                 "Unknown player '{player_name}', listing CPAL output devices on Linux instead:\n"
             );
@@ -255,7 +257,7 @@ fn list_devices(player: &str) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
         match player_name {
-            "coreaudio" | "" => {
+            "cpal" | "coreaudio" | "" => {
                 println!("0: Default Output\nCoreAudio default output device\n");
             }
             _ => println!("No device listing available for '{player_name}'"),
@@ -268,6 +270,13 @@ fn list_devices(player: &str) -> anyhow::Result<()> {
         println!("No device listing available for '{player_name}'");
         Ok(())
     }
+}
+
+fn player_backend_for_listing(player: &str) -> &str {
+    player
+        .trim()
+        .split_once(':')
+        .map_or_else(|| player.trim(), |(name, _)| name.trim())
 }
 
 #[cfg(target_os = "linux")]
@@ -532,6 +541,15 @@ mod tests {
         assert_eq!(volume_percent_to_u8(100), 100);
         assert_eq!(volume_percent_to_u8(101), 100);
         assert_eq!(volume_percent_to_u8(u16::MAX), 100);
+    }
+
+    #[test]
+    fn list_player_backend_trims_and_ignores_backend_parameters() {
+        assert_eq!(player_backend_for_listing(""), "");
+        assert_eq!(player_backend_for_listing("cpal"), "cpal");
+        assert_eq!(player_backend_for_listing(" cpal "), "cpal");
+        assert_eq!(player_backend_for_listing("alsa:device=hw:0"), "alsa");
+        assert_eq!(player_backend_for_listing(" coreaudio:default "), "coreaudio");
     }
 
     #[cfg(feature = "mdns")]

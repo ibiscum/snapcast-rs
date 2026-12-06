@@ -1,0 +1,67 @@
+# Cargo Feature Matrix
+
+This matrix is derived from each crate's `[features]` section and shows what each feature enables.
+
+## `snapcast-proto`
+
+| Feature | Enables local features | Enables optional deps | Forwards to other crates |
+|---|---|---|---|
+| `custom-protocol` | — | — | — |
+| `encryption` | — | `hkdf`, `sha2` | — |
+
+## `snapcast-client`
+
+| Feature | Enables local features | Enables optional deps | Forwards to other crates |
+|---|---|---|---|
+| `default` | — | — | — |
+| `websocket` | — | `tokio-tungstenite`, `futures-util` | — |
+| `tls` | `websocket` | `tokio-rustls`, `rustls`, `rustls-native-certs` | — |
+| `resampler` | — | `rubato`, `audioadapter-buffers`, `rtrb` | — |
+| `f32lz4` | — | `lz4_flex` | — |
+| `encryption` | `f32lz4` | `chacha20poly1305` | `snapcast-proto/encryption` |
+| `custom-protocol` | — | — | `snapcast-proto/custom-protocol` |
+
+## `snapcast-server`
+
+| Feature | Enables local features | Enables optional deps | Forwards to other crates |
+|---|---|---|---|
+| `default` | `flac` | — | — |
+| `flac` | — | `flacenc` | — |
+| `opus` | — | `audiopus`, `audiopus_sys` | — |
+| `vorbis` | — | `vorbis_rs`, `ogg` | — |
+| `f32lz4` | — | `lz4_flex` | — |
+| `encryption` | `f32lz4` | `chacha20poly1305` | `snapcast-proto/encryption` |
+| `custom-protocol` | — | — | `snapcast-proto/custom-protocol` |
+
+## `snapclient-rs`
+
+| Feature | Enables local features | Enables optional deps | Forwards to other crates |
+|---|---|---|---|
+| `default` | `mdns`, `f32lz4` | — | — |
+| `mdns` | — | `mdns-sd` | — |
+| `f32lz4` | — | — | `snapcast-client/f32lz4` |
+| `websocket` | — | — | `snapcast-client/websocket` |
+| `tls` | — | — | `snapcast-client/tls` |
+| `resampler` | — | — | `snapcast-client/resampler` |
+| `custom-protocol` | — | — | `snapcast-client/custom-protocol` |
+| `encryption` | — | — | `snapcast-client/encryption` |
+
+## `snapserver-rs`
+
+| Feature | Enables local features | Enables optional deps | Forwards to other crates |
+|---|---|---|---|
+| `default` | `mdns` | — | `snapcast-server/default` |
+| `flac` | — | — | `snapcast-server/flac` |
+| `opus` | — | — | `snapcast-server/opus` |
+| `vorbis` | — | — | `snapcast-server/vorbis` |
+| `f32lz4` | — | — | `snapcast-server/f32lz4` |
+| `mdns` | — | `astro-dnssd` | — |
+| `custom-protocol` | — | — | `snapcast-server/custom-protocol` |
+| `encryption` | — | — | `snapcast-server/encryption` |
+
+## `snapcast-tests`
+
+| Feature | Enables local features | Enables optional deps | Forwards to other crates |
+|---|---|---|---|
+| `custom-protocol` | — | — | `snapcast-proto/custom-protocol`, `snapcast-client/custom-protocol`, `snapcast-server/custom-protocol` |
+| `encryption` | — | — | `snapcast-client/encryption`, `snapcast-server/encryption` |

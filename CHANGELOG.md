@@ -4,6 +4,7 @@
 
 ### Features
 
+* **snapclient-rs:** add a feature-gated Linux ALSA playback backend (`alsa-backend`) and `--player alsa` selection, while keeping `cpal` as the default backend
 * **snapclient:** implement `--soundcard` selection for CPAL playback (`default`, device index, or device name) and add regression coverage for out-of-range index diagnostics
 * **snapclient:** align URL resolution with upstream defaults by using `tcp://_snapcast._tcp` when URL is omitted under `mdns`, resolving mDNS service identifiers in URL hosts, and requiring explicit URL when `mdns` is disabled
 * **snapclient/snapserver:** include enabled compile-time feature flags in `-V/--version` output for both binaries to improve runtime diagnostics
@@ -17,12 +18,15 @@
 * add a dedicated MPD source systemd guide with FIFO wiring, startup ordering, and hardware-mixer client recommendations
 * move detailed Raspberry Pi build/install guidance from README into dedicated docs and cross-link related documentation sections
 * update systemd user-service examples to use WebSocket transport defaults and document troubleshooting for startup ordering, FIFO lifecycle, and mDNS link-local IPv6 scope identifiers
+* add a cargo feature matrix document mapping each crate feature to local feature dependencies, optional dependencies, and forwarded crate features
 
 ### Bug Fixes
 
+* **proto/server:** make stream-status handling consistent by mapping unknown JSON `status` values to `StreamStatus::Unknown` (instead of deserialization errors), parsing known statuses case-insensitively, documenting `disabled` as a supported status, and adding regression coverage for server-state → status mapping gaps
 * **crypto-tests:** replace hard-coded encryption salt literals in `snapcast-client` and `snapcast-proto` HKDF tests with generated per-test salts to satisfy CodeQL hard-coded-salt findings while preserving determinism/salt-sensitivity coverage
 * **snapcast-client:** add null-decoder regression coverage for empty-payload passthrough behavior to keep wirechunk handling expectations explicit and stable
 * **snapserver-rs:** harden HTTP/TCP/WebSocket JSON-RPC request parsing by enforcing object-shaped payloads and using typed extraction paths for parse-error handling
+* **build:** move `snapserver-rs` `tempfile` dependency to dev-dependencies to remove unused dependency manifest warnings while preserving test usage
 * **snapcast-client:** harden websocket URL handling for IPv6 by normalizing bracketed hosts and encoding interface scopes (`%` → `%25`) consistently for `ws://` and `wss://`
 * **snapcast-client:** tighten decoder validation and lifecycle behavior (f32lz4 requires configured header before decode, FLAC STREAMINFO checks, RIFF/PCM chunk-boundary and format-field validation) with targeted regression tests
 * **snapcast-client:** harden Opus header validation by rejecting truncated `OpusHead` and zero-valued pseudo-header fields (`rate`, `bits`, `channels`), and add regressions for invalid-frame input preservation
@@ -38,6 +42,34 @@
 * **snapcast-client:** add a lock-free SPSC resampler bridge for variable-sized input/output buffering around fixed-size rubato blocks, with regressions for ordering and capacity validation
 * **snapcast-client:** make stream silence helpers consistently zero the entire output buffer on underrun, and add regressions for larger-than-requested output slices
 * **snapcast-client:** harden `TimeProvider::set_diff_ms` conversion by centralizing finite/range checks before truncation, and add boundary regression coverage for the inclusive `i64::MIN` microsecond limit
+* **snapcast-client:** switch FLAC decoding from `symphonia` to `flac-codec` because the prior backend could panic on 32-bit FLAC streams (`48000:32:2` and higher); decode concatenated frame payloads per chunk and convert interleaved `i32` samples to output `f32` in the existing client audio path
+* **snapcast-server:** harden f32lz4 encoder frame alignment by rejecting incomplete channel frames before compression, with regressions for both F32 and PCM input paths
+* **snapcast-server:** clarify FLAC frame-alignment contract for malformed/misaligned input and add regression coverage that odd-sample F32 chunks preserve pending interleaving by dropping trailing partial frames
+* **snapcast-server:** add FLAC regression coverage that misaligned F32 partial frames are dropped per call (not carried across calls), preserving persistent pending-frame alignment semantics
+* **snapcast-server:** fix 24-bit PCM-to-f32 helper conversion to ignore noisy padded high bytes and sign-extend from packed low 24 bits, with regression coverage for noisy-pad equivalence
+* **snapcast-server:** extend Opus encoder regressions to verify trailing partial frames are dropped for F32 input and that 24-bit PCM noisy pad bytes do not affect encoded output
+* **snapcast-server:** harden PCM encoder header construction by surfacing invalid format errors (zero channels/sample-size and block-align overflow) instead of silently emitting invalid WAV headers, with regression coverage
+* **snapcast-server:** fix Vorbis 24-bit PCM scaling path to ignore noisy padded high bytes and sign-extend from packed low 24 bits, with regression coverage for pad-byte invariance
+* **snapcast-server:** harden static auth credential validation against username-existence timing differences by always executing a constant-time password compare (using a dummy password for unknown users) while preserving detailed Unauthorized messages; add regressions for length-mismatch comparisons and unknown-user path behavior
+* **snapcast-server:** make `SetStreamMeta` eventing consistent with other state-mutating commands by emitting `StateChanged` when stream properties are updated, with regression coverage for state/meta event ordering
+* **snapcast-server:** make chunk-encryption nonce counter increment use `wrapping_add` so documented `u64` wrap behavior remains consistent in debug/release builds, with regression coverage for wraparound nonce layout
+* **snapcast-server:** align `serve()` no-stream validation text with the current API name (`serve`, not `run`) and add a regression test asserting the returned guidance message
+* **snapcast-server:** keep per-session stream routing unchanged when a stream switch has no registered codec header yet (avoid forwarding chunks before header), with regression tests for stream-switch and mute-only routing updates
+* **snapcast-server:** make stream-property normalization deterministic when both legacy camelCase and canonical snake_case keys are present by preferring canonical keys, with regression coverage for `to_status` mapping
+* **snapcast-server:** harden `ChunkTimestamper` against frame-counter overflow by saturating frame accumulation instead of overflowing in debug builds, and add regression coverage for extreme frame-count timestamp saturation
+* **snapcast-tests:** make `audio_correctness` assertions consistent with the harness default codec contract (`flac`) and add unit coverage for the quantization/clamping helper model used by waveform-content checks
+* **snapcast-tests:** align `audio` integration-test expectations with the harness default codec (`flac`), remove silent stop-command send failure handling, and add decoded-frame non-empty assertions
+* **snapcast-tests:** harden auth integration tests by requiring explicit rejection reasons (`Wrong password` / `Authentication required`), adding missing no-credentials rejection coverage, and stopping client tasks cleanly to avoid silent task failures
+* **snapcast-tests:** harden codec-negotiation integration tests by surfacing client-run failures (instead of swallowing them), adding deterministic timeout constants, and waiting for clean client-task shutdown after negotiation assertions
+* **snapcast-tests:** add a Linux-only, feature-gated custom-protocol integration check that executes `snapclient-rs --player alsa --list` to validate ALSA backend CLI selection wiring
+* **snapcast-tests:** strengthen encryption integration coverage by asserting encrypted `StreamStarted` format in wrong-key flow, using monotonic timestamps in matching-key audio sends, and adding a missing-key rejection regression (`no encryption_psk configured`)
+* **snapcast-tests:** tighten handshake assertions to validate `Connected` host/port, bounded default server settings (latency/volume/mute), and the default FLAC stream format contract (`48000` Hz, `2` channels)
+* **snapcast-tests:** strengthen multi-client handshake/routing coverage by asserting default FLAC stream-format contracts per client, validating bounded default server settings, and checking that initial grouping is one client per group
+* **snapcast-tests:** tighten reconnection sync assertions to validate `Connected` host/port and default FLAC stream format contracts, bound server settings fields, and fail loudly on stop-command send errors
+* **snapcast-tests:** harden `server_client_pcm_fixture` by asserting full default handshake contracts (`Connected`, bounded `ServerSettings`, FLAC stream format), checking decoded sample normalization bounds, failing loudly on stop/cleanup errors, and adding a fixture-layout regression unit test
+* **snapcast-tests:** harden shutdown-path tests by asserting full default handshake contracts before flow checks, requiring non-empty disconnect reasons for all affected clients, replacing silent `unwrap` stop-sends with explicit expectations, and adding a `tone_frame` shape regression unit test
+* **snapcast-tests:** make `stream_routing` assertions explicit by validating full default handshake contracts, proving stream-assignment and mute behavior via decoded-audio presence/absence checks, replacing silent command/audio send handling with explicit failures, and adding frame-builder shape regression coverage
+* **snapclient-rs:** normalize PCM integer-to-float playback conversion to clamp signed extrema into `[-1.0, 1.0]` (preventing out-of-range negatives for min-value samples), make output workers stop on explicit watch-signal changes (not only sender drop), and add regression tests for 16/24/32-bit extrema plus stop-signal shutdown behavior
 
 ## [0.18.0](https://github.com/metaneutrons/snapcast-rs/compare/v0.17.2...v0.18.0) (2026-09-12)
 

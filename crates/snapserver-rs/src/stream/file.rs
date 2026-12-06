@@ -28,22 +28,35 @@ pub fn start(
                 Ok(mut file) => {
                     tracing::info!(path, "File stream opened");
                     if let Err(e) = seek_past_wav_header_if_present(&mut file).await {
-                        tracing::warn!(path, error = %e, "Failed to parse WAV header, retrying");
-                    } else {
-                        // Paced reads so a finite file plays back in real time.
-                        match pump_pcm(
-                            &mut file,
-                            &mut ts,
-                            chunk_frames,
-                            chunk_bytes,
-                            &tx,
-                            Some(chunk_duration),
-                        )
-                        .await
-                        {
-                            PumpEnd::SourceEnded => {} // EOF → reopen and loop
-                            PumpEnd::TxClosed => return,
+                        tracing::warn!(
+                            path,
+                            error = %e,
+                            "Failed to parse WAV header, treating file as raw PCM"
+                        );
+                        if let Err(reset_error) = file.seek(std::io::SeekFrom::Start(0)).await {
+                            tracing::warn!(
+                                path,
+                                error = %reset_error,
+                                "Failed to rewind file stream, retrying"
+                            );
+                            ts.reset();
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            continue;
                         }
+                    }
+                    // Paced reads so a finite file plays back in real time.
+                    match pump_pcm(
+                        &mut file,
+                        &mut ts,
+                        chunk_frames,
+                        chunk_bytes,
+                        &tx,
+                        Some(chunk_duration),
+                    )
+                    .await
+                    {
+                        PumpEnd::SourceEnded => {} // EOF → reopen and loop
+                        PumpEnd::TxClosed => return,
                     }
                 }
                 Err(e) => {
@@ -123,6 +136,9 @@ mod tests {
 
         let err = compute_chunk_params(SampleFormat::new(48_000, 16, 2), 0).unwrap_err();
         assert!(err.to_string().contains("chunk_frames > 0"));
+
+        let err = compute_chunk_params(SampleFormat::new(2_000_000, 16, 2), 1).unwrap_err();
+        assert!(err.to_string().contains("chunk duration must be > 0"));
     }
 
     #[test]
@@ -184,6 +200,66 @@ mod tests {
         let mut one = [0u8; 1];
         file.read_exact(&mut one).await.unwrap();
         assert_eq!(one, [b'a']);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn seek_wav_without_data_chunk_returns_error() {
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(24u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&(16u32).to_le_bytes());
+        wav.extend_from_slice(&[0u8; 16]);
+
+        let path = std::env::temp_dir().join(format!(
+            "snapserver-file-test-{}-{}.wav",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, &wav).unwrap();
+
+        let mut file = tokio::fs::File::open(&path).await.unwrap();
+        let err = seek_past_wav_header_if_present(&mut file).await.unwrap_err();
+        assert!(err.to_string().contains("missing data chunk"));
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn seek_wav_skips_padding_after_odd_sized_chunks() {
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(38u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"JUNK");
+        wav.extend_from_slice(&(1u32).to_le_bytes());
+        wav.extend_from_slice(&[0xAA]);
+        wav.extend_from_slice(&[0x00]); // pad byte for odd-size chunk
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(4u32).to_le_bytes());
+        wav.extend_from_slice(&[9u8, 8, 7, 6]);
+
+        let path = std::env::temp_dir().join(format!(
+            "snapserver-file-test-{}-{}.wav",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, &wav).unwrap();
+
+        let mut file = tokio::fs::File::open(&path).await.unwrap();
+        seek_past_wav_header_if_present(&mut file).await.unwrap();
+        let mut buf = [0u8; 4];
+        file.read_exact(&mut buf).await.unwrap();
+        assert_eq!(buf, [9, 8, 7, 6]);
 
         let _ = std::fs::remove_file(path);
     }

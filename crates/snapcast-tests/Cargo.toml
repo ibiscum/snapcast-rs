@@ -16,3 +16,4 @@ base64 = { workspace = true }
 [features]
 custom-protocol = ["snapcast-proto/custom-protocol", "snapcast-client/custom-protocol", "snapcast-server/custom-protocol"]
 encryption = ["snapcast-client/encryption", "snapcast-server/encryption"]
+alsa-backend = []

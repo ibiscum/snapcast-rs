@@ -14,7 +14,15 @@ use snapcast_proto::message::hello::Hello;
 
 /// Constant-time byte comparison to prevent timing attacks.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.ct_eq(b).into()
+    let max_len = a.len().max(b.len());
+    let mut diff = (a.len() ^ b.len()) as u8;
+    for i in 0..max_len {
+        let av = a.get(i).copied().unwrap_or(0);
+        let bv = b.get(i).copied().unwrap_or(0);
+        diff |= av ^ bv;
+    }
+    // Keep using `subtle` for the final branchless zero-check conversion.
+    diff.ct_eq(&0).into()
 }
 
 /// Connection-level client filter — called after Hello, before authentication.
@@ -147,6 +155,7 @@ pub struct User {
 #[derive(Debug, Clone)]
 pub struct StaticAuthValidator {
     users: HashMap<String, (String, Arc<Role>)>, // name → (password, role)
+    dummy_password: String,
 }
 
 impl StaticAuthValidator {
@@ -170,7 +179,10 @@ impl StaticAuthValidator {
                 (u.name, (u.password, role))
             })
             .collect();
-        Self { users: user_map }
+        Self {
+            users: user_map,
+            dummy_password: String::from("__snapcast_dummy_password__"),
+        }
     }
 }
 
@@ -193,14 +205,23 @@ impl AuthValidator for StaticAuthValidator {
             .split_once(':')
             .ok_or_else(|| AuthError::Unauthorized("Expected user:password".into()))?;
 
-        let (stored_pw, role) = self
-            .users
-            .get(username)
-            .ok_or_else(|| AuthError::Unauthorized("Unknown user".into()))?;
+        let mut unknown_user = false;
+        let (stored_pw, role) = match self.users.get(username) {
+            Some((stored_pw, role)) => (stored_pw.as_str(), Some(role)),
+            None => {
+                unknown_user = true;
+                (self.dummy_password.as_str(), None)
+            }
+        };
 
-        if !constant_time_eq(stored_pw.as_bytes(), password.as_bytes()) {
+        let password_ok = constant_time_eq(stored_pw.as_bytes(), password.as_bytes());
+        if unknown_user {
+            return Err(AuthError::Unauthorized("Unknown user".into()));
+        }
+        if !password_ok {
             return Err(AuthError::Unauthorized("Wrong password".into()));
         }
+        let role = role.expect("role must exist for known users");
 
         Ok(AuthResult {
             username: username.to_string(),
@@ -374,5 +395,22 @@ mod tests {
         assert_eq!(e1.message(), "u-msg");
         let e2 = AuthError::Forbidden("f-msg".into());
         assert_eq!(e2.message(), "f-msg");
+    }
+
+    #[test]
+    fn constant_time_eq_covers_length_mismatch_cases() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"same", b"same"));
+        assert!(!constant_time_eq(b"same", b"diff"));
+        assert!(!constant_time_eq(b"short", b"shorter"));
+        assert!(!constant_time_eq(b"longer", b"long"));
+    }
+
+    #[test]
+    fn unknown_user_path_works_with_dummy_compare() {
+        let v = test_validator();
+        let err = v.validate("Basic", &basic("nobody", "secret")).unwrap_err();
+        assert_eq!(err.code(), 401);
+        assert_eq!(err.message(), "Unknown user");
     }
 }

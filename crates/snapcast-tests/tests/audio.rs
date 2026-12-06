@@ -2,6 +2,9 @@ use snapcast_client::ClientEvent;
 use snapcast_server::ServerEvent;
 use snapcast_tests::{connect_client, expect_event, start_server};
 
+const SAMPLE_RATE: u32 = 48_000;
+const CHANNELS: u16 = 2;
+
 #[tokio::test]
 async fn server_sees_client_connect_and_disconnect() {
     let mut server = start_server().await;
@@ -23,7 +26,7 @@ async fn server_sees_client_connect_and_disconnect() {
         .cmd
         .send(snapcast_client::ClientCommand::Stop)
         .await
-        .ok();
+        .expect("failed to send stop command");
 
     // Server should see ClientDisconnected (event-driven wait below)
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(2000);
@@ -42,15 +45,18 @@ async fn audio_round_trip() {
     let mut client = connect_client(server.port).await;
 
     // Wait for stream to start
-    expect_event(&mut client.events, 2000, |e| match e {
-        ClientEvent::StreamStarted { codec, .. } => {
-            // Default codec depends on server features (flac or f32lz4)
-            assert!(!codec.is_empty());
-            Some(())
+    let (codec, format) = expect_event(&mut client.events, 2000, |e| match e {
+        ClientEvent::StreamStarted { codec, format } => {
+            Some((codec, format))
         }
         _ => None,
     })
     .await;
+    // Test harness starts snapcast-server with ServerConfig::default(), which
+    // uses FLAC as the default codec.
+    assert_eq!(codec, "flac");
+    assert_eq!(format.rate(), SAMPLE_RATE);
+    assert_eq!(format.channels(), CHANNELS);
 
     // Wait for time sync
     expect_event(&mut client.events, 10_000, |e| match e {
@@ -85,11 +91,12 @@ async fn audio_round_trip() {
             .expect("Audio channel closed");
 
         total_samples += frame.samples.len();
-        assert_eq!(frame.sample_rate, 48000);
-        assert_eq!(frame.channels, 2);
+        assert_eq!(frame.sample_rate, SAMPLE_RATE);
+        assert_eq!(frame.channels, CHANNELS);
+        assert!(!frame.samples.is_empty(), "decoded frame had no samples");
     }
 
     assert!(total_samples >= 9600);
 
-    // The audio went through: server encoded f32lz4 → wire → client decoded
+    // The audio went through: server encoded FLAC → wire → client decoded.
 }

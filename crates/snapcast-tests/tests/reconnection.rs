@@ -31,6 +31,9 @@ use snapcast_server::ServerEvent;
 use snapcast_tests::{connect_client, expect_event, start_server};
 use tokio::sync::mpsc;
 
+const SAMPLE_RATE: u32 = 48_000;
+const CHANNELS: u16 = 2;
+
 /// Push `count` short silence frames with monotonically increasing timestamps,
 /// so the client's audio/sync pipeline has chunks to time-align against. This
 /// keeps `TimeSyncComplete` prompt and deterministic. Best-effort: stops early
@@ -54,29 +57,39 @@ async fn pump_silence(audio_tx: &mpsc::Sender<snapcast_server::AudioFrame>, coun
 async fn expect_full_sync(
     events: &mut mpsc::Receiver<ClientEvent>,
     audio_tx: &mpsc::Sender<snapcast_server::AudioFrame>,
+    expected_port: u16,
 ) {
     // Prime the pipeline with audio before waiting on the handshake events.
     pump_silence(audio_tx, 40).await;
 
-    expect_event(events, 2000, |e| {
-        matches!(e, ClientEvent::Connected { .. }).then_some(())
+    let (host, port) = expect_event(events, 2000, |e| match e {
+        ClientEvent::Connected { host, port } => Some((host, port)),
+        _ => None,
     })
     .await;
+    assert_eq!(host, "127.0.0.1");
+    assert_eq!(port, expected_port);
 
-    let (buffer_ms, volume) = expect_event(events, 2000, |e| match e {
+    let (buffer_ms, latency, volume, muted) = expect_event(events, 2000, |e| match e {
         ClientEvent::ServerSettings {
-            buffer_ms, volume, ..
-        } => Some((buffer_ms, volume)),
+            buffer_ms,
+            latency,
+            volume,
+            muted,
+        } => Some((buffer_ms, latency, volume, muted)),
         _ => None,
     })
     .await;
     assert!(buffer_ms > 0, "expected a positive buffer_ms");
-    assert!(volume > 0, "expected a positive volume");
+    assert!(latency >= 0, "expected non-negative latency");
+    assert!(volume <= 100, "expected volume in 0..=100");
+    assert!(!muted, "default server settings should not be muted");
 
     expect_event(events, 2000, |e| match e {
         ClientEvent::StreamStarted { codec, format } => {
-            assert!(!codec.is_empty(), "codec name must be non-empty");
-            assert!(format.rate() > 0, "sample rate must be positive");
+            assert_eq!(codec, "flac", "unexpected default codec");
+            assert_eq!(format.rate(), SAMPLE_RATE, "unexpected sample rate");
+            assert_eq!(format.channels(), CHANNELS, "unexpected channel count");
             Some(())
         }
         _ => None,
@@ -143,7 +156,7 @@ async fn client_stop_cleanly_ends_session() {
         .cmd
         .send(snapcast_client::ClientCommand::Stop)
         .await
-        .ok();
+        .expect("failed to send stop command");
 
     // Server must observe the disconnect for exactly this client.
     expect_server_event(&mut server.events, 3000, |e| match e {
@@ -189,7 +202,7 @@ async fn client_to_dead_address_emits_disconnected() {
     })
     .await;
     assert!(
-        !reason.is_empty(),
+        !reason.trim().is_empty(),
         "Disconnected to a dead address should carry a reason"
     );
 
@@ -197,7 +210,7 @@ async fn client_to_dead_address_emits_disconnected() {
         .cmd
         .send(snapcast_client::ClientCommand::Stop)
         .await
-        .ok();
+        .expect("failed to send stop command");
 }
 
 /// Recovery of the full pipeline: an old server/client pair is brought up and
@@ -211,7 +224,7 @@ async fn fresh_server_completes_full_handshake_and_sync() {
     let mut server1 = start_server().await;
     let mut client1 = connect_client(server1.port).await;
 
-    expect_full_sync(&mut client1.events, &server1.audio_tx).await;
+    expect_full_sync(&mut client1.events, &server1.audio_tx, server1.port).await;
 
     let id1 = expect_server_event(&mut server1.events, 2000, |e| match e {
         ServerEvent::ClientConnected { id, .. } => Some(id),
@@ -225,7 +238,7 @@ async fn fresh_server_completes_full_handshake_and_sync() {
         .cmd
         .send(snapcast_client::ClientCommand::Stop)
         .await
-        .ok();
+        .expect("failed to send stop command");
     expect_server_event(&mut server1.events, 3000, |e| match e {
         ServerEvent::ClientDisconnected { id } if id == id1 => Some(()),
         _ => None,
@@ -242,7 +255,7 @@ async fn fresh_server_completes_full_handshake_and_sync() {
     let mut server2 = start_server().await;
     let mut client2 = connect_client(server2.port).await;
 
-    expect_full_sync(&mut client2.events, &server2.audio_tx).await;
+    expect_full_sync(&mut client2.events, &server2.audio_tx, server2.port).await;
 
     // The fresh server must observe the new client's completed handshake.
     let id2 = expect_server_event(&mut server2.events, 2000, |e| match e {
@@ -260,5 +273,5 @@ async fn fresh_server_completes_full_handshake_and_sync() {
         .cmd
         .send(snapcast_client::ClientCommand::Stop)
         .await
-        .ok();
+        .expect("failed to send stop command");
 }

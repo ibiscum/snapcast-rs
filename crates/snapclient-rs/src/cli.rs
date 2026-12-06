@@ -71,7 +71,7 @@ pub struct Cli {
     #[arg(long)]
     pub sampleformat: Option<String>,
 
-    /// Audio player backend (only "cpal" without parameters is supported for playback)
+    /// Audio player backend (`cpal` always; `alsa` on Linux with `alsa-backend`)
     #[arg(long, default_value = "")]
     pub player: String,
 
@@ -118,10 +118,7 @@ impl Cli {
         let legacy_host = self.host.clone();
         let legacy_port = self.port;
 
-        anyhow::ensure!(
-            matches!(self.player.as_str(), "" | "cpal"),
-            "--player only supports cpal without parameters for playback"
-        );
+        let player_name = normalized_player_name(&self.player)?;
         anyhow::ensure!(
             self.sampleformat.is_none(),
             "--sampleformat is not supported; the player negotiates the output format"
@@ -188,6 +185,15 @@ impl Cli {
                 "{option} requires wss:// transport"
             );
         }
+        anyhow::ensure!(
+            self.certificate.is_some() == self.certificate_key.is_some(),
+            "both --cert and --cert-key are required for WSS client authentication"
+        );
+        anyhow::ensure!(
+            self.key_password.is_none()
+                || (self.certificate.is_some() && self.certificate_key.is_some()),
+            "--key-password requires both --cert and --cert-key"
+        );
         if let Some(cert) = self.certificate {
             server.certificate = Some(cert);
         }
@@ -197,8 +203,8 @@ impl Cli {
         if let Some(password) = self.key_password {
             server.key_password = Some(password);
         }
-        if let Some(server_cert) = self.server_certificate {
-            server.server_certificate = Some(server_cert.unwrap_or_default());
+        if let Some(server_cert) = self.server_certificate.flatten() {
+            server.server_certificate = Some(server_cert);
         }
 
         // Mixer
@@ -228,7 +234,7 @@ impl Cli {
             host_id: self.host_id,
             server,
             player: config::PlayerSettings {
-                player_name: self.player,
+                player_name,
                 latency: self.latency,
                 pcm_device: config::PcmDevice {
                     idx: self.soundcard.parse::<i32>().unwrap_or(-1),
@@ -251,6 +257,31 @@ impl Cli {
                 user: None,
             }),
         })
+    }
+}
+
+fn normalized_player_name(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let (name, params) = trimmed
+        .split_once(':')
+        .map_or((trimmed, None), |(name, params)| (name, Some(params)));
+    anyhow::ensure!(
+        params.is_none(),
+        "--player only supports backend names without parameters"
+    );
+    match name {
+        "" | "cpal" => Ok("cpal".to_string()),
+        "alsa" => {
+            #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+            {
+                Ok("alsa".to_string())
+            }
+            #[cfg(not(all(target_os = "linux", feature = "alsa-backend")))]
+            {
+                bail!("--player 'alsa' requires Linux with feature `alsa-backend`")
+            }
+        }
+        other => bail!("unsupported --player backend '{other}'"),
     }
 }
 
@@ -283,6 +314,8 @@ fn compile_time_options() -> Vec<&'static str> {
     options.push("feature=custom-protocol");
     #[cfg(feature = "encryption")]
     options.push("feature=encryption");
+    #[cfg(feature = "alsa-backend")]
+    options.push("feature=alsa-backend");
     options
 }
 
@@ -649,6 +682,26 @@ mod tests {
     }
 
     #[test]
+    fn cli_into_settings_defaults_empty_player_to_cpal() {
+        let cli = Cli::parse_from(["snapclient-rs", "tcp://localhost:1704"]);
+        let s = cli.into_settings().unwrap();
+        assert_eq!(s.player.player_name, "cpal");
+    }
+
+    #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+    #[test]
+    fn cli_into_settings_accepts_alsa_backend_when_enabled() {
+        let cli = Cli::parse_from([
+            "snapclient-rs",
+            "--player",
+            "alsa",
+            "tcp://localhost:1704",
+        ]);
+        let s = cli.into_settings().unwrap();
+        assert_eq!(s.player.player_name, "alsa");
+    }
+
+    #[test]
     fn cli_into_settings_accepts_named_soundcard_selector() {
         let cli = Cli::parse_from([
             "snapclient-rs",
@@ -667,7 +720,6 @@ mod tests {
             ("--cert", "client.pem", "requires wss"),
             ("--cert-key", "client.key", "requires wss"),
             ("--key-password", "example", "requires wss"),
-            ("--player", "alsa", "only supports cpal"),
             ("--player", "cpal:buffer=100", "without parameters"),
             ("--sampleformat", "48000:16:2", "is not supported"),
         ] {
@@ -677,6 +729,21 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains(option) && err.contains(diagnostic), "{err}");
+        }
+
+        #[cfg(not(all(target_os = "linux", feature = "alsa-backend")))]
+        {
+            let err = Cli::try_parse_from([
+                "snapclient-rs",
+                "--player",
+                "alsa",
+                "tcp://server:1704",
+            ])
+            .unwrap()
+            .into_settings()
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("--player 'alsa' requires Linux with feature `alsa-backend`"));
         }
     }
 
@@ -725,6 +792,54 @@ mod tests {
         assert_eq!(s.server.certificate, Some(PathBuf::from("client.pem")));
         assert_eq!(s.server.certificate_key, Some(PathBuf::from("client.key")));
         assert_eq!(s.server.key_password, Some("secret".into()));
+    }
+
+    #[test]
+    fn cli_wss_server_cert_flag_without_path_keeps_default_trust_store() {
+        let cli = Cli::parse_from(["snapclient-rs", "--server-cert", "wss://secure.host"]);
+        let s = cli.into_settings().unwrap();
+        assert_eq!(s.server.scheme, "wss");
+        assert_eq!(s.server.server_certificate, None);
+    }
+
+    #[test]
+    fn cli_rejects_incomplete_wss_client_cert_pair() {
+        for args in [
+            [
+                "snapclient-rs",
+                "--cert",
+                "client.pem",
+                "wss://secure.host:1788",
+            ],
+            [
+                "snapclient-rs",
+                "--cert-key",
+                "client.key",
+                "wss://secure.host:1788",
+            ],
+        ] {
+            let err = Cli::try_parse_from(args)
+                .unwrap()
+                .into_settings()
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("both --cert and --cert-key are required"), "{err}");
+        }
+    }
+
+    #[test]
+    fn cli_rejects_key_password_without_client_certificate_pair() {
+        let err = Cli::try_parse_from([
+            "snapclient-rs",
+            "--key-password",
+            "secret",
+            "wss://secure.host:1788",
+        ])
+        .unwrap()
+        .into_settings()
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("--key-password requires both --cert and --cert-key"));
     }
 
     #[cfg(unix)]

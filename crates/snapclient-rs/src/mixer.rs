@@ -39,11 +39,14 @@ pub enum Mixer {
 }
 
 impl Mixer {
-    /// Parse from CLI string: `software`, `hardware[:control]`, `none`.
+    /// Parse from CLI string: `software`, `hardware[:control]`, `script`, `none`.
     pub fn from_str(raw: &str) -> (Self, Arc<VolumeState>) {
         let volume = VolumeState::new();
+        let raw = raw.trim();
         #[allow(unused_variables)]
         let (mode, param) = raw.split_once(':').unwrap_or((raw, ""));
+        let mode = mode.trim();
+        let param = param.trim();
         let mixer = match mode {
             "software" | "" => Mixer::Software(volume.clone()),
             #[cfg(target_os = "linux")]
@@ -51,6 +54,12 @@ impl Mixer {
             #[cfg(not(target_os = "linux"))]
             "hardware" => {
                 tracing::warn!("Hardware mixer not supported on this platform, using software");
+                Mixer::Software(volume.clone())
+            }
+            "script" => {
+                tracing::warn!(
+                    "Script mixer mode is not implemented in snapclient-rs, using software"
+                );
                 Mixer::Software(volume.clone())
             }
             "none" => Mixer::None,
@@ -309,6 +318,21 @@ mod tests {
     fn from_str_none_with_colon_param_is_still_none() {
         let (mixer, _vol) = Mixer::from_str("none:whatever");
         assert!(matches!(mixer, Mixer::None));
+    }
+
+    #[test]
+    fn from_str_script_falls_back_to_software() {
+        let (mixer, _vol) = Mixer::from_str("script:anything");
+        assert!(matches!(mixer, Mixer::Software(_)));
+    }
+
+    #[test]
+    fn from_str_trims_whitespace_around_mode_and_parameter() {
+        let (software, _vol) = Mixer::from_str(" software : ignored ");
+        assert!(matches!(software, Mixer::Software(_)));
+
+        let (none, _vol) = Mixer::from_str(" none : ignored ");
+        assert!(matches!(none, Mixer::None));
     }
 
     // On non-Linux targets the ALSA backend is compiled out, so "hardware"

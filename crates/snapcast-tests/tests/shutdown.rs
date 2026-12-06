@@ -31,6 +31,10 @@ use snapcast_server::{AudioData, AudioFrame, ServerCommand, ServerEvent};
 use snapcast_tests::{TestClient, connect_client, connect_client_with_id, expect_event, start_server};
 use tokio::sync::mpsc;
 
+const SAMPLE_RATE: u32 = 48_000;
+const CHANNELS: u16 = 2;
+const DEFAULT_CODEC: &str = "flac";
+
 /// Server-side analogue of the harness's `expect_event`: wait for a matching
 /// `ServerEvent` with a timeout, discarding events the closure rejects.
 async fn expect_server_event<F, T>(
@@ -68,10 +72,42 @@ fn tone_frame(timestamp_usec: i64) -> AudioFrame {
 /// Wait until the client has actually decoded audio, proving the stream is
 /// flowing before we tear anything down. Pushes frames while polling so the
 /// pipeline is primed regardless of buffering.
-async fn wait_for_audio_flowing(client: &mut TestClient, audio_tx: &mpsc::Sender<AudioFrame>) {
-    // The stream must have started first.
-    expect_event(&mut client.events, 2000, |e| {
-        matches!(e, ClientEvent::StreamStarted { .. }).then_some(())
+async fn wait_for_audio_flowing(
+    client: &mut TestClient,
+    audio_tx: &mpsc::Sender<AudioFrame>,
+    expected_port: u16,
+) {
+    let (host, port) = expect_event(&mut client.events, 2000, |e| match e {
+        ClientEvent::Connected { host, port } => Some((host, port)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(host, "127.0.0.1");
+    assert_eq!(port, expected_port);
+
+    let (buffer_ms, latency, volume, muted) = expect_event(&mut client.events, 2000, |e| match e {
+        ClientEvent::ServerSettings {
+            buffer_ms,
+            latency,
+            volume,
+            muted,
+        } => Some((buffer_ms, latency, volume, muted)),
+        _ => None,
+    })
+    .await;
+    assert!(buffer_ms > 0, "expected positive server buffer");
+    assert!(latency >= 0, "expected non-negative latency");
+    assert!(volume <= 100, "expected volume in 0..=100");
+    assert!(!muted, "default server settings should not be muted");
+
+    expect_event(&mut client.events, 2000, |e| match e {
+        ClientEvent::StreamStarted { codec, format } => {
+            assert_eq!(codec, DEFAULT_CODEC, "unexpected default codec");
+            assert_eq!(format.rate(), SAMPLE_RATE, "unexpected sample rate");
+            assert_eq!(format.channels(), CHANNELS, "unexpected channel count");
+            Some(())
+        }
+        _ => None,
     })
     .await;
 
@@ -80,7 +116,10 @@ async fn wait_for_audio_flowing(client: &mut TestClient, audio_tx: &mpsc::Sender
     loop {
         // Keep feeding audio so the client always has something to decode.
         for _ in 0..8 {
-            audio_tx.send(tone_frame(ts)).await.unwrap();
+            audio_tx
+                .send(tone_frame(ts))
+                .await
+                .expect("failed sending audio frame");
             ts += 10_000;
         }
         match tokio::time::timeout(
@@ -90,6 +129,8 @@ async fn wait_for_audio_flowing(client: &mut TestClient, audio_tx: &mpsc::Sender
         .await
         {
             Ok(Some(frame)) => {
+                assert_eq!(frame.sample_rate, SAMPLE_RATE);
+                assert_eq!(frame.channels, CHANNELS);
                 assert!(!frame.samples.is_empty(), "decoded frame had no samples");
                 return; // audio is flowing
             }
@@ -113,7 +154,7 @@ async fn server_stop_disconnects_flowing_client() {
     let mut client = connect_client(server.port).await;
 
     // Confirm the client is truly connected and audio is flowing.
-    wait_for_audio_flowing(&mut client, &audio_tx).await;
+    wait_for_audio_flowing(&mut client, &audio_tx, server.port).await;
 
     // Confirm the server considers the client connected too.
     let _client_id = expect_server_event(&mut server.events, 2000, |e| match e {
@@ -126,7 +167,11 @@ async fn server_stop_disconnects_flowing_client() {
     // sender) and stop the server (ends serve(), releasing its senders). This
     // closes the audio broadcast, which each live client session observes.
     drop(audio_tx);
-    server.cmd.send(ServerCommand::Stop).await.unwrap();
+    server
+        .cmd
+        .send(ServerCommand::Stop)
+        .await
+        .expect("failed to send server stop command");
 
     // The client must transition to Disconnected within the timeout. The
     // controller retries afterward, but the FIRST Disconnected is what we
@@ -138,7 +183,7 @@ async fn server_stop_disconnects_flowing_client() {
     .await;
 
     assert!(
-        !reason.is_empty(),
+        !reason.trim().is_empty(),
         "Disconnected event should carry a non-empty reason"
     );
 }
@@ -153,21 +198,36 @@ async fn server_stop_disconnects_all_clients() {
     let mut client_b = connect_client_with_id(server.port, "shutdown-b").await;
 
     // Prime both clients so audio is genuinely flowing to each.
-    wait_for_audio_flowing(&mut client_a, &audio_tx).await;
-    wait_for_audio_flowing(&mut client_b, &audio_tx).await;
+    wait_for_audio_flowing(&mut client_a, &audio_tx, server.port).await;
+    wait_for_audio_flowing(&mut client_b, &audio_tx, server.port).await;
 
     drop(audio_tx);
-    server.cmd.send(ServerCommand::Stop).await.unwrap();
+    server
+        .cmd
+        .send(ServerCommand::Stop)
+        .await
+        .expect("failed to send server stop command");
 
     // Both clients must observe Disconnected within the timeout.
-    expect_event(&mut client_a.events, 3000, |e| {
-        matches!(e, ClientEvent::Disconnected { .. }).then_some(())
+    let reason_a = expect_event(&mut client_a.events, 3000, |e| match e {
+        ClientEvent::Disconnected { reason } => Some(reason),
+        _ => None,
     })
     .await;
-    expect_event(&mut client_b.events, 3000, |e| {
-        matches!(e, ClientEvent::Disconnected { .. }).then_some(())
+    assert!(
+        !reason_a.trim().is_empty(),
+        "first client disconnect reason should be non-empty"
+    );
+
+    let reason_b = expect_event(&mut client_b.events, 3000, |e| match e {
+        ClientEvent::Disconnected { reason } => Some(reason),
+        _ => None,
     })
     .await;
+    assert!(
+        !reason_b.trim().is_empty(),
+        "second client disconnect reason should be non-empty"
+    );
 }
 
 /// A client-initiated Stop must cleanly end the session: the server observes a
@@ -180,7 +240,7 @@ async fn client_stop_cleanly_ends_session() {
     let mut client = connect_client(server.port).await;
 
     // Audio flowing => a fully live session, not a half-open handshake.
-    wait_for_audio_flowing(&mut client, &audio_tx).await;
+    wait_for_audio_flowing(&mut client, &audio_tx, server.port).await;
 
     let client_id = expect_server_event(&mut server.events, 2000, |e| match e {
         ServerEvent::ClientConnected { id, .. } => Some(id),
@@ -195,7 +255,7 @@ async fn client_stop_cleanly_ends_session() {
         .cmd
         .send(snapcast_client::ClientCommand::Stop)
         .await
-        .unwrap();
+        .expect("failed to send client stop command");
 
     // The server must see this client leave, promptly and cleanly.
     expect_server_event(&mut server.events, 3000, |e| match e {
@@ -219,4 +279,15 @@ async fn client_stop_cleanly_ends_session() {
             Err(_) => panic!("Client task did not shut down cleanly after Stop (hang)"),
         }
     }
+}
+
+#[test]
+fn tone_frame_matches_10ms_stereo_contract() {
+    let frame = tone_frame(1_000_000_000);
+    let AudioData::F32(samples) = frame.data else {
+        panic!("tone_frame must produce f32 audio");
+    };
+
+    assert_eq!(samples.len(), 960, "10ms @ 48kHz stereo should be 960 samples");
+    assert!(samples.iter().all(|s| (-1.0..1.0).contains(s)));
 }

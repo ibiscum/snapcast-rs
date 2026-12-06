@@ -57,7 +57,9 @@ snapclient-rs [OPTIONS] [URL]
   - TLS options for `wss://` only.
   - For `tcp://` and `ws://`, these flags are rejected.
   - `--cert` and `--cert-key` must be provided together when client authentication is used.
+  - `--key-password` is only accepted together with `--cert` and `--cert-key`.
   - Encrypted private keys are currently not supported.
+  - `--server-cert` without a path keeps native/system trust roots only (no extra CA file).
 
 - `-l, --list`
   - List PCM output devices.
@@ -75,7 +77,9 @@ snapclient-rs [OPTIONS] [URL]
   - Rejected for playback. The player negotiates the output format.
 
 - `--player <PLAYER>`
-  - Playback supports only `cpal` without parameters (also the default).
+  - Playback backend selector without parameters.
+  - `cpal` is always supported (default).
+  - `alsa` is supported on Linux when snapclient-rs is built with feature `alsa-backend`.
 
 - `--mixer <MIXER>`
   - Mixer mode and optional params: `software|hardware|script|none[:<params>]`.
@@ -99,6 +103,7 @@ snapclient-rs [OPTIONS] [URL]
 - `--logsink <LOGSINK>`
   - Log output sink: `null|system|stdout|stderr|file:<path>`.
   - `system` is an alias for `stderr`, not a syslog sink. File output is appended.
+  - Empty values are rejected. `file:` requires a non-empty path.
   - Default: `stdout`
 
 - `--logfilter <LOGFILTER>`
@@ -133,6 +138,9 @@ snapclient-rs --list
 
 # add latency compensation
 snapclient-rs --latency 80 tcp://snapserver.local:1704
+
+# additional features
+RUSTFLAGS="-C target-cpu=native" cargo build --features "websocket flac alsa-backend" --release -j1
 ```
 
 ## snapserver-rs
@@ -238,6 +246,7 @@ pipe:///run/snapcast/snapfifo?name=Music&sampleformat=48000:16:2
 - Scheme: `file`
 - Path: PCM/WAV file path
 - Reader loops on EOF and paces playback in real time.
+- RIFF/WAVE inputs are scanned for a `data` chunk; if parsing fails, the file is replayed as raw PCM.
 - Example:
 
 ```text
@@ -278,8 +287,9 @@ tcp://0.0.0.0:4953?name=TcpIn&sampleformat=48000:16:2
   - `password`
   - `cache`
   - `volume` default `100`
-  - `normalize` `true|false` default `false`
-  - `autoplay` `true|false` default `false`
+  - `normalize` `true|false` (case-insensitive) default `false`
+  - `autoplay` `true|false` (case-insensitive) default `false`
+  - Invalid boolean values are rejected.
 - Example:
 
 ```text
@@ -292,7 +302,7 @@ librespot:///librespot?name=Spotify&sampleformat=48000:16:2&devicename=LivingRoo
 - Starts `shairport-sync` internally and reads stdout PCM.
 - Query params:
   - `devicename` default `Snapcast`
-  - `port` default `5000`
+  - `port` default `5000` (valid range `1..=65535`)
   - `password` optional
 - Example:
 
