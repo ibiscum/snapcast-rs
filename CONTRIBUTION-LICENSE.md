@@ -140,10 +140,12 @@ GitHub's attribution of the commit author or co-author. Each commit author and
 co-author must also add a matching Signed-off-by: trailer. The sign-off records
 provenance alongside the authenticated acceptance comment.
 
-The project owner and approved project bots are exempt for their own work on
-pull requests from within the same repository. All other contributors must
-complete the acceptance steps. The Contributor's assurances in section 6
-continue to apply.
+The project owner is exempt for their own authorship and co-authorship on
+internal and fork pull requests. Approved project bots are exempt for their
+own work on same-repository pull requests opened by the owner or an approved
+project bot. Each external pull request author, commit author and co-author
+remains responsible for their own acceptance and applicable sign-offs. The
+Contributor's assurances in section 6 continue to apply.
 
 ## 10. Governing law
 

@@ -39,11 +39,15 @@ under [GPL-3.0-only](LICENSE).
    and licences. Obtain permission for employer-owned or confidential material
    before submission.
 
-The `contribution-licence/v2` head status is required for merges to
+The `contribution-licence/v3` head status is required for merges to
 `main`. Checks use the policy from `main` and run on PR updates, comment
-creation, edits and deletions. The project owner and approved project bots
-are exempt for their own work on same-repository PRs. External contributors
-on those PRs still need their own declarations and sign-offs.
+creation, edits and deletions. The project owner is exempt for their own
+authorship and co-authorship on internal and fork PRs. Approved project bots
+are exempt for their own work
+on same-repository PRs opened by the owner or an approved project bot.
+External PR authors, commit authors and co-authors still need their own
+CLA declarations and sign-offs as applicable. Preserve external authorship
+and sign-offs when applying maintainer corrections.
 
 The historical list covers GitHub-linked authors and co-authors in the Git
 history reachable from [the historical baseline](https://github.com/metaneutrons/snapcast-rs/commit/f5420d2064966f28639c8ea0cc49758e3222243e).

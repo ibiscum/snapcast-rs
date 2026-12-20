@@ -600,5 +600,5 @@ Library crates published to [crates.io](https://crates.io): `snapcast-proto`, `s
 GPL-3.0-only — same as the original Snapcast.
 
 New contributions are licensed under Apache-2.0 through the
-[Contribution Licence v2](CONTRIBUTION-LICENSE.md). See the
+[Contribution Licence v3](CONTRIBUTION-LICENSE.md). See the
 [contribution guide](CONTRIBUTING.md) for the acceptance process.

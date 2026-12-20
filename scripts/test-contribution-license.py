@@ -11,7 +11,7 @@ CHECKER = runpy.run_path(
     str(Path(__file__).with_name("check-contribution-license.py"))
 )
 DECLARATION = CHECKER["DECLARATION"]
-OWNER = "metaneutrons"
+OWNER = CHECKER["OWNER"]
 
 
 def user(login: str) -> dict[str, str]:
@@ -158,18 +158,65 @@ class ContributionLicenceTests(unittest.TestCase):
         )
         self.assertTrue(any("complete commit list" in problem for problem in problems))
 
-    def test_project_bot_is_explicitly_exempt_but_humans_are_not(self) -> None:
-        maintainer_commit = commit(
-            OWNER, trailers="Signed-off-by: maintainer <metaneutrons@example.org>"
-        )
-        self.assertTrue(
-            check(pr(OWNER, [maintainer_commit]), [maintainer_commit], [])
-        )
+    def test_project_owner_is_exempt_on_internal_and_fork_prs(self) -> None:
+        c = commit(OWNER)
+        for internal in (False, True):
+            with self.subTest(internal=internal):
+                self.assertEqual(check(pr(OWNER, [c], internal=internal), [c], []), [])
 
-        self.assertEqual(
-            check(pr(OWNER, [maintainer_commit], internal=True), [maintainer_commit], []),
-            [],
-        )
+    def test_owner_followup_does_not_exempt_external_author(self) -> None:
+        external = commit("alice", sha="external")
+        owner = commit(OWNER, sha="owner")
+        commits = [external, owner]
+        pull = pr("alice", commits)
+        problems = check(pull, commits, [acceptance(OWNER)])
+        self.assertTrue(any("pull request author" in problem for problem in problems))
+        self.assertTrue(any("external needs an unedited CLA" in problem for problem in problems))
+        self.assertTrue(any("external needs a matching author Signed-off-by" in problem for problem in problems))
+        self.assertFalse(any(problem.startswith("Commit owner") for problem in problems))
+
+        external["commit"]["message"] += f"Signed-off-by: maintainer <{OWNER}@example.org>"
+        problems = check(pull, commits, [acceptance("alice")])
+        self.assertTrue(any("external needs a matching author Signed-off-by" in problem for problem in problems))
+        external["commit"]["message"] += "\nSigned-off-by: Alice <alice@example.org>"
+        self.assertEqual(check(pull, commits, [acceptance("alice")]), [])
+        self.assertEqual(CHECKER["required_accounts"](pull, commits, lambda _: {}), {"alice"})
+
+    def test_external_opener_still_needs_acceptance_with_only_owner_commits(self) -> None:
+        c = commit(OWNER)
+        pull = pr("alice", [c])
+        self.assertTrue(check(pull, [c], [acceptance(OWNER)]))
+        self.assertEqual(check(pull, [c], [acceptance("alice")]), [])
+
+    def test_owner_opened_pr_still_checks_external_commit(self) -> None:
+        c = commit("alice")
+        pull = pr(OWNER, [c], internal=True)
+        self.assertTrue(check(pull, [c], [acceptance(OWNER)]))
+        c["commit"]["message"] += "Signed-off-by: Alice <alice@example.org>"
+        self.assertEqual(check(pull, [c], [acceptance("alice")]), [])
+
+    def test_owner_commit_still_checks_external_coauthor(self) -> None:
+        c = commit(OWNER, trailers="Co-authored-by: Alice <alice@example.org>")
+        pull = pr(OWNER, [c])
+        resolved = {"alice@example.org": "alice"}
+        problems = check(pull, [c], [acceptance(OWNER)], resolved)
+        self.assertTrue(any("co-author Signed-off-by" in problem for problem in problems))
+        self.assertTrue(any("GitHub co-author" in problem for problem in problems))
+        c["commit"]["message"] += "\nSigned-off-by: Alice <alice@example.org>"
+        self.assertEqual(check(pull, [c], [acceptance("alice")], resolved), [])
+        self.assertEqual(CHECKER["required_accounts"](pull, [c], lambda _: resolved), {"alice"})
+
+    def test_owner_coauthor_is_exempt_but_external_author_is_not(self) -> None:
+        c = commit("alice", trailers=f"Co-authored-by: Maintainer <{OWNER}@example.org>")
+        pull = pr("alice", [c])
+        resolved = {f"{OWNER}@example.org": OWNER}
+        self.assertTrue(check(pull, [c], [acceptance(OWNER)], resolved))
+        c["commit"]["message"] += "\nSigned-off-by: Alice <alice@example.org>"
+        self.assertEqual(check(pull, [c], [acceptance("alice")], resolved), [])
+        self.assertEqual(CHECKER["required_accounts"](pull, [c], lambda _: resolved), {"alice"})
+
+    def test_project_bot_is_explicitly_exempt_but_unknown_bots_are_not(self) -> None:
+        maintainer_commit = commit(OWNER)
         bot_commit = commit("dependabot[bot]")
         bot_pr = pr("dependabot[bot]", [bot_commit], internal=True)
         self.assertEqual(check(bot_pr, [bot_commit], []), [])
@@ -218,8 +265,19 @@ class ContributionLicenceTests(unittest.TestCase):
             "including Fabian Schmieder's right to use, relicense, and sublicense it "
             "without copyleft."
         )
-        self.assertTrue(check(pr("alice", [c]), [c], [old]))
-        self.assertEqual(check(pr("alice", [c]), [c], [old, acceptance("alice")]), [])
+        v2 = acceptance("alice")
+        v2["body"] = (
+            "I accept CONTRIBUTION-LICENSE v2 and license my contribution to this "
+            "pull request under Apache-2.0."
+        )
+        for obsolete in (old, v2):
+            with self.subTest(declaration=obsolete["body"]):
+                self.assertTrue(check(pr("alice", [c]), [c], [obsolete]))
+                self.assertEqual(check(pr("alice", [c]), [c], [obsolete, acceptance("alice")]), [])
+        self.assertEqual(
+            CHECKER["accepted_with_history"]([v2], "owner/repo", 1, {"alice": []}),
+            set(),
+        )
 
     def test_publish_uses_the_configured_status_context(self):
         publish = CHECKER["publish"]
@@ -229,7 +287,7 @@ class ContributionLicenceTests(unittest.TestCase):
             patch.dict("os.environ", {"GITHUB_RUN_ID": "1"}),
         ):
             publish("owner/repo", "head", "success", "Verified")
-        self.assertIn(f"context={CHECKER['CONTEXT']}", api_mock.call_args.args)
+        self.assertIn("context=contribution-licence/v3", api_mock.call_args.args)
 
 
     def test_returning_contributor_must_grant_the_exact_historical_list(self):
@@ -283,7 +341,7 @@ class ContributionLicenceTests(unittest.TestCase):
             page([commit_node("a", "alice")], False, None),
         ])
         history_for = CHECKER["history_for"]
-        with patch.dict(history_for.__globals__, {"api": api}):
+        with patch.dict(history_for.__globals__, {"api": api, "HISTORICAL_BASELINE": "a" * 40}):
             self.assertEqual(history_for("owner/repo", {"alice", "bob"}), {"alice": ["a", "b"], "bob": []})
         self.assertIn("cursor=page-two", api.call_args.args)
 
