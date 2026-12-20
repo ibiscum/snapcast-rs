@@ -585,7 +585,7 @@ Pre-built binaries for every release, all with FLAC support (pure Rust — no sy
 | macOS aarch64 (Apple Silicon) | `aarch64-apple-darwin` | ✅ | ✅ |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | ✅ | ✅ |
 
-Download from [GitHub Releases](https://github.com/metaneutrons/snapcast-rs/releases) — assets are named `snapclient-rs-<target>` / `snapserver-rs-<target>` (`.exe` on Windows), e.g. `snapserver-rs-aarch64-apple-darwin` or `snapclient-rs-x86_64-pc-windows-msvc.exe`.
+Download the `snapcast-rs-<target>.tar.gz` archive from [GitHub Releases](https://github.com/metaneutrons/snapcast-rs/releases) for both binaries and their licence texts. Individual assets are also named `snapclient-rs-<target>` / `snapserver-rs-<target>` (`.exe` on Windows), e.g. `snapserver-rs-aarch64-apple-darwin` or `snapclient-rs-x86_64-pc-windows-msvc.exe`. When downloading an individual binary, also download the accompanying `LICENSE` and `Apache-2.0.txt` assets.
 
 Library crates published to [crates.io](https://crates.io): `snapcast-proto`, `snapcast-client`, `snapcast-server`.
 

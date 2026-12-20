@@ -63,6 +63,7 @@ jobs:
         with:
           components: rustfmt
       - run: python3 -I scripts/test-contribution-license.py
+      - run: bash scripts/test-license-packaging.sh
       - run: cargo fmt --all -- --check
 
   msrv:
