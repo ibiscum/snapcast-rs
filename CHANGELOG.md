@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.19.0](https://github.com/metaneutrons/snapcast-rs/compare/v0.18.2...v0.19.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* Building from source requires Rust 1.96.0 or newer.
+
+### Build System
+
+* raise the minimum supported Rust version to 1.96.0 ([#90](https://github.com/metaneutrons/snapcast-rs/issues/90)) ([17d2eaa](https://github.com/metaneutrons/snapcast-rs/commit/17d2eaaf892d8e893af2e5c24ce6aecbc94a4a95))
+
 ## [0.18.2](https://github.com/metaneutrons/snapcast-rs/compare/v0.18.1...v0.18.2) (2026-12-04)
 
 
