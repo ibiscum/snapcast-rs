@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.1](https://github.com/metaneutrons/snapcast-rs/compare/v0.19.0...v0.19.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ci:** enforce CLA v3 and scope owner exemption by author ([#102](https://github.com/metaneutrons/snapcast-rs/issues/102)) ([9c660df](https://github.com/metaneutrons/snapcast-rs/commit/9c660df261d2f7ca4c001b15b556c8c3baf43f35))
+* **release:** distribute GPL and Apache licence files with artifacts ([#104](https://github.com/metaneutrons/snapcast-rs/issues/104)) ([925f4ff](https://github.com/metaneutrons/snapcast-rs/commit/925f4ff13dea273e02f7795e6257b4f5ae5f6a77))
+
 ## [0.19.0](https://github.com/metaneutrons/snapcast-rs/compare/v0.18.2...v0.19.0) (2026-12-12)
 
 
