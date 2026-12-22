@@ -1,6 +1,8 @@
 use snapcast_client::ClientEvent;
 use snapcast_server::ServerEvent;
-use snapcast_tests::{connect_client, expect_event, start_server, start_server_with_config};
+use snapcast_tests::{connect_client, expect_event, start_server};
+#[cfg(feature = "flac-rusty")]
+use snapcast_tests::start_server_with_config;
 
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;

@@ -18,6 +18,7 @@ use snapcast_proto::SampleFormat;
 use crate::AudioData;
 
 /// Codec alias to force the `rusty_flac` backend when both FLAC backends are compiled.
+#[cfg(feature = "flac-rusty")]
 pub(crate) const CODEC_FLAC_RUSTY_ALIAS: &str = "flac-rusty";
 
 /// Result of encoding an audio chunk.
