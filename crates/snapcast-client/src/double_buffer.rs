@@ -172,6 +172,18 @@ mod tests {
     }
 
     #[test]
+    fn median_fallback_on_even_count_uses_upper_middle_value() {
+        let mut db = DoubleBuffer::new(10);
+        for v in [40, 10, 30, 20] {
+            db.add(v);
+        }
+        // sorted: [10, 20, 30, 40] -> upper middle is 30
+        assert_eq!(db.median(0), 30);
+        assert_eq!(db.median(1), 30);
+        assert_eq!(db.median(5), 30);
+    }
+
+    #[test]
     fn zero_capacity_stores_no_items() {
         let mut db = DoubleBuffer::new(0);
         assert!(db.full());

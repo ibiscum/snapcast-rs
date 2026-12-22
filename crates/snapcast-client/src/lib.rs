@@ -496,6 +496,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn canceled_run_consumes_run_slot() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut client, _events, _audio) = SnapClient::new(loopback_config(&listener));
+
+        let mut run_future = Box::pin(client.run());
+
+        timeout(TEST_TIMEOUT, async {
+            tokio::select! {
+                _ = async {
+                    let (mut peer, _) = listener.accept().await.unwrap();
+                    assert_eq!(
+                        read_message_header(&mut peer).await.msg_type,
+                        MessageType::Hello
+                    );
+                    assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
+                } => {}
+                result = &mut run_future => {
+                    panic!("run finished unexpectedly before cancellation: {result:?}");
+                }
+            }
+        })
+        .await
+        .expect("run cancellation setup timed out");
+        drop(run_future);
+
+        let err = client.run().await.unwrap_err();
+        assert!(err.to_string().contains("run() already called"));
+    }
+
+    #[tokio::test]
     async fn stop_during_handshake_consumes_run_slot() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (mut client, _events, _audio) = SnapClient::new(loopback_config(&listener));

@@ -754,6 +754,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn request_backlog_full_errors_and_preserves_buffered_order() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let request = read_frame(&mut sock).await.unwrap();
+            for id in 1..=65u16 {
+                write_time(&mut sock, id, request.base.id.wrapping_add(1)).await;
+            }
+        });
+
+        let mut conn = TcpConnection::new("127.0.0.1", addr.port());
+        conn.connect().await.unwrap();
+        let err = conn
+            .send_request(
+                MessageType::Time,
+                &MessagePayload::Time(Time::new()),
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "request message backlog full; drain it with recv"
+        );
+        for id in 1..=64u16 {
+            let msg = tokio::time::timeout(Duration::from_secs(2), conn.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(msg.base.id, id);
+        }
+
+        server.await.unwrap();
+    }
+
     // ---- steady-clock helpers ----
 
     #[test]

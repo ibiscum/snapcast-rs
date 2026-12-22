@@ -9,6 +9,23 @@
 ### Bug Fixes
 
 * **snapcast-client:** make FLAC chunk decoding compatible with `rusty_flac` frame streams by decoding chunk payloads through `flac-codec` file-mode decode with the negotiated STREAMINFO header, and add focused regression coverage for streaming `rusty_flac` frame chunks
+* **build:** refresh workspace dependency floor constraints and lockfile to current Rust 1.100.1-compatible releases, including breaking dependency-line bumps (`mdns-sd 0.23.1`, `rtrb 0.4.1`, `rusty_flac 0.7.0`, `tower-http 0.7.1`) plus patch/minor updates (`tokio 1.55.0`, `serde 1.0.230`, `socket2 0.6.7`)
+* **snapcast-server:** restore encoder trait buffering metadata support (`pending_frames`) and first-sample timestamp backdating helper used by stream chunk emission, with regression tests for offset and saturation behavior
+* **tests:** fix duplicate `mod tests` collisions in `snapcast-server`/`snapcast-proto` and remove an obsolete stream-status serde expectation so test modules compile consistently
+* **build:** fix workspace internal crate resolution for prerelease versioning by aligning internal dependency versions with `0.18.0-ibiscum.1` and restoring workspace-path wiring for `snapcast-proto` in server/client crates
+* **snapcast-client/tests:** add regression coverage that `send_request` fails with an explicit backlog-full error after buffering 64 non-matching replies, while preserving buffered message order for subsequent `recv` calls
+* **snapcast-client/tests:** add websocket regression coverage that rejects frames whose header declares payload size above `DEFAULT_MAX_PAYLOAD_SIZE` (even when the websocket message itself fits the transport size limit)
+* **snapcast-client/tests:** add WSS TLS-config regressions for empty PEM certificate files, ensuring explicit `no certificates found` failures for both server-CA and client-certificate-chain inputs
+* **snapcast-client/tests:** add F32LZ4 decoder regressions for invalid encryption marker rejection and missing decoded-size-prefix chunk rejection, preserving prior decoder state/input on failure
+* **snapcast-client/tests:** add FLAC decoder regression coverage that failed `set_header` reconfiguration preserves the previously active decoder state for subsequent chunk decoding
+* **snapcast-client:** align FLAC STREAMINFO validation with the codec spec by rejecting invalid `bits_per_sample` values outside `4..=32`, with regression coverage for malformed 1-bit headers
+* **snapcast-client/tests:** add PCM RIFF parser regression coverage for odd-sized chunk handling when the required padding byte is missing
+* **snapcast-client:** resolve Opus decoder header-format inconsistency by rejecting pseudo-headers that declare non-16-bit samples (decoder output is PCM16), with regression coverage
+* **snapcast-client:** tighten Vorbis identification-header validation by rejecting non-zero Vorbis version values and align decoder docs with f32 output behavior
+* **snapcast-client:** fix controller 24-bit PCM-to-f32 conversion to honor the protocol’s padded 4-byte sample layout and ignore noisy padded high bytes, with regression coverage
+* **snapcast-client/tests:** fix encryption-gated crypto test helper by removing an undeclared/unused `AtomicU64` reference so `--features encryption` test builds compile and execute
+* **snapcast-client/tests:** add double-buffer regression coverage that `median` fallback paths (`mean_count` 0/1/>len) keep using the documented upper-middle value for even-length samples
+* **snapcast-client/tests:** add run-loop regression coverage that canceling an in-progress `run()` still consumes the one-shot run slot (`run() already called` on next invocation)
 * **snapcast-tests:** add feature-gated end-to-end audio round-trip coverage for server codec `flac-rusty` to verify server/client interoperability in the integration harness
 * **snapserver-rs:** make librespot source validation and metadata parsing consistent by rejecting partial credentials (`username`/`password` must be provided together), restricting track-title extraction to `librespot_playback::player` loaded lines, trimming extracted titles, and adding targeted regression tests
 * **snapserver-rs:** make shared stream PCM pumping surface non-EOF read failures with explicit warnings (while keeping EOF restart behavior), and add regression tests for chunk payload forwarding, timestamp-step consistency, and paced first-chunk emission semantics

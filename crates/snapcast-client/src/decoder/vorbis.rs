@@ -21,7 +21,7 @@ use crate::stream::SampleEncoding;
 /// header packets. We parse the first Ogg page to find the Vorbis identification
 /// header and extract sample rate and channels.
 ///
-/// Default bit depth is 16 (Vorbis is float internally; the C++ code defaults to 16).
+/// Decoder output is f32 (32-bit) to preserve Vorbis sample precision.
 fn parse_vorbis_header(payload: &[u8]) -> Result<(SampleFormat, Vec<u8>)> {
     // Find OggS capture pattern
     if payload.len() < 28 || &payload[0..4] != b"OggS" {
@@ -65,6 +65,11 @@ fn parse_vorbis_header(payload: &[u8]) -> Result<(SampleFormat, Vec<u8>)> {
     let first_packet = &payload[packet_start..packet_end];
     if first_packet[0] != 1 || &first_packet[1..7] != b"vorbis" {
         bail!("not a Vorbis identification header");
+    }
+
+    let version = u32::from_le_bytes(first_packet[7..11].try_into().unwrap());
+    if version != 0 {
+        bail!("unsupported Vorbis version {version}");
     }
 
     let channels = first_packet[11] as u16;
@@ -335,6 +340,16 @@ mod tests {
         let channels_offset = 28 + 1 + 6 + 4;
         page[channels_offset] = 0;
         assert!(parse_vorbis_header(&page).is_err());
+    }
+
+    #[test]
+    fn invalid_vorbis_header_nonzero_version_fails() {
+        let mut page = ogg_vorbis_header_44100_2();
+        // Identification header version bytes in this helper layout.
+        let version_offset = 28 + 1 + 6;
+        page[version_offset..version_offset + 4].copy_from_slice(&1u32.to_le_bytes());
+        let err = parse_vorbis_header(&page).unwrap_err();
+        assert!(err.to_string().contains("unsupported Vorbis version"));
     }
 
     #[test]

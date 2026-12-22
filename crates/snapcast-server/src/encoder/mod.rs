@@ -40,6 +40,32 @@ pub(crate) trait Encoder: Send {
 
     /// Encode an audio chunk. Accepts F32 or Pcm input.
     fn encode(&mut self, input: &AudioData) -> Result<EncodedChunk>;
+
+    /// Number of already-buffered input frames that will be emitted before the
+    /// next newly-provided frame reaches output.
+    fn pending_frames(&self) -> usize {
+        0
+    }
+}
+
+/// Compute the timestamp for the first sample in an encoded chunk.
+///
+/// Encoders that internally buffer (for example fixed-block FLAC) may emit
+/// samples older than the newest input frame timestamp supplied by the caller.
+/// `pending_frames` expresses that lead-in distance in input frames.
+pub(crate) fn first_sample_timestamp_usec(
+    newest_input_timestamp_usec: i64,
+    pending_frames: usize,
+    sample_rate: u32,
+) -> i64 {
+    if pending_frames == 0 || sample_rate == 0 {
+        return newest_input_timestamp_usec;
+    }
+    let pending_usec = ((pending_frames as u128) * 1_000_000u128) / u128::from(sample_rate);
+    let pending_usec = pending_usec.min(i64::MAX as u128) as i64;
+    newest_input_timestamp_usec
+        .saturating_sub(pending_usec)
+        .max(0)
 }
 
 /// Configuration for creating an encoder.
@@ -307,5 +333,17 @@ mod tests {
         for &v in &back32 {
             assert!((-1.1..=1.1).contains(&v));
         }
+    }
+
+    #[test]
+    fn first_sample_timestamp_offsets_by_pending_frames() {
+        let ts = first_sample_timestamp_usec(2_000_000, 960, 48_000);
+        assert_eq!(ts, 1_980_000);
+    }
+
+    #[test]
+    fn first_sample_timestamp_saturates_for_large_pending() {
+        let ts = first_sample_timestamp_usec(10, usize::MAX, 1);
+        assert_eq!(ts, 0);
     }
 }

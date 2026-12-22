@@ -485,7 +485,9 @@ fn samples_to_f32(data: &[u8], format: SampleFormat, encoding: SampleEncoding) -
                 .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / i16::MAX as f32)
                 .collect(),
             24 => data
-                .chunks_exact(3)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|c| {
                     let sign = if (c[2] & 0x80) != 0 { 0xFF } else { 0x00 };
                     i32::from_le_bytes([c[0], c[1], c[2], sign]) as f32
@@ -575,15 +577,15 @@ mod tests {
     #[test]
     fn samples_to_f32_24bit_zero() {
         let f = SampleFormat::new(48000, 24, 2);
-        let out = samples_to_f32(&[0x00, 0x00, 0x00], f, SampleEncoding::PcmInt).unwrap();
+        let out = samples_to_f32(&[0x00, 0x00, 0x00, 0x00], f, SampleEncoding::PcmInt).unwrap();
         assert_eq!(out, vec![0.0]);
     }
 
     #[test]
     fn samples_to_f32_24bit_sign_extends_correctly() {
         let f = SampleFormat::new(48000, 24, 2);
-        let max = [0xFF, 0xFF, 0x7F];
-        let min = [0x00, 0x00, 0x80];
+        let max = [0xFF, 0xFF, 0x7F, 0xAA];
+        let min = [0x00, 0x00, 0x80, 0x55];
         let out_max = samples_to_f32(&max, f, SampleEncoding::PcmInt).unwrap();
         let out_min = samples_to_f32(&min, f, SampleEncoding::PcmInt).unwrap();
         assert_eq!(out_max.len(), 1);
@@ -628,10 +630,20 @@ mod tests {
     #[test]
     fn samples_to_f32_24bit_ignores_trailing_incomplete_sample_bytes() {
         let f = SampleFormat::new(48000, 24, 2);
-        let bytes = [0x01, 0x00, 0x00, 0xEE]; // one full 24-bit sample + one trailing byte
+        let bytes = [0x01, 0x00, 0x00, 0xEE, 0xFF]; // one full padded sample + one trailing byte
         let out = samples_to_f32(&bytes, f, SampleEncoding::PcmInt).unwrap();
         assert_eq!(out.len(), 1);
         assert!((out[0] - (1.0 / snapcast_proto::PCM_24BIT_MAX)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn samples_to_f32_24bit_ignores_noisy_padded_byte() {
+        let f = SampleFormat::new(48000, 24, 2);
+        let clean = [0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x7F, 0x00];
+        let noisy = [0x01, 0x00, 0x00, 0xEE, 0xFF, 0xFF, 0x7F, 0xCC];
+        let out_clean = samples_to_f32(&clean, f, SampleEncoding::PcmInt).unwrap();
+        let out_noisy = samples_to_f32(&noisy, f, SampleEncoding::PcmInt).unwrap();
+        assert_eq!(out_clean, out_noisy);
     }
 
     #[test]

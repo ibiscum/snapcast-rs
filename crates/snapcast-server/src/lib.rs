@@ -871,7 +871,7 @@ impl SnapServer {
 }
 
 #[cfg(all(test, feature = "flac"))]
-mod tests {
+mod flac_tests {
     use super::*;
 
     #[tokio::test]

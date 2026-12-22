@@ -49,6 +49,9 @@ fn parse_opus_header(payload: &[u8]) -> Result<SampleFormat> {
     if channels == 0 || rate == 0 || bits == 0 {
         bail!("invalid Opus header: rate={rate}, bits={bits}, channels={channels}");
     }
+    if bits != 16 {
+        bail!("invalid Opus header: expected 16-bit samples, got {bits}");
+    }
     Ok(SampleFormat::new(rate, bits, channels))
 }
 
@@ -178,6 +181,12 @@ mod tests {
     #[test]
     fn parse_pseudo_header_zero_values_fail() {
         assert!(parse_opus_header(&opus_header(0, 0, 0)).is_err());
+    }
+
+    #[test]
+    fn parse_pseudo_header_non_16bit_fails() {
+        let err = parse_opus_header(&opus_header(48_000, 24, 2)).unwrap_err();
+        assert!(err.to_string().contains("expected 16-bit samples"));
     }
 
     #[test]

@@ -40,7 +40,6 @@ mod tests {
     }
 
     fn random_nonce() -> [u8; CRYPTO_NONCE_LEN] {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let mut nonce = [0u8; CRYPTO_NONCE_LEN];
         getrandom::fill(&mut nonce).expect("OS RNG unavailable");
         nonce

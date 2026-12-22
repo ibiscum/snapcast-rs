@@ -321,6 +321,34 @@ mod tests {
     }
 
     #[test]
+    fn odd_sized_chunk_without_padding_byte_fails() {
+        let mut h = Vec::new();
+        h.extend_from_slice(b"RIFF");
+        h.extend_from_slice(&0u32.to_le_bytes());
+        h.extend_from_slice(b"WAVE");
+        h.extend_from_slice(b"fmt ");
+        h.extend_from_slice(&16u32.to_le_bytes());
+        h.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+        h.extend_from_slice(&2u16.to_le_bytes()); // channels
+        h.extend_from_slice(&48000u32.to_le_bytes()); // sample rate
+        h.extend_from_slice(&192000u32.to_le_bytes()); // byte rate
+        h.extend_from_slice(&4u16.to_le_bytes()); // block align
+        h.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        h.extend_from_slice(b"JUNK");
+        h.extend_from_slice(&1u32.to_le_bytes()); // odd-sized chunk
+        h.push(0xAA); // payload
+        // Missing required RIFF padding byte here.
+
+        let header = CodecHeader {
+            codec: "pcm".into(),
+            payload: h,
+        };
+        let mut dec = PcmDecoder::new();
+        let err = dec.set_header(&header).unwrap_err();
+        assert!(err.to_string().contains("padding byte is missing"));
+    }
+
+    #[test]
     fn oversized_unknown_chunk_size_fails_without_panic() {
         let mut h = Vec::new();
         h.extend_from_slice(b"RIFF");

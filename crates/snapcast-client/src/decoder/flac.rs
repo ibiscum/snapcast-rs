@@ -57,6 +57,9 @@ fn parse_streaminfo(payload: &[u8]) -> Result<SampleFormat> {
     if sample_rate == 0 {
         bail!("invalid FLAC STREAMINFO: sample rate must be nonzero");
     }
+    if !(4..=32).contains(&bits_per_sample) {
+        bail!("invalid FLAC STREAMINFO: bits per sample must be in 4..=32");
+    }
 
     Ok(SampleFormat::new(
         sample_rate,
@@ -334,6 +337,16 @@ mod tests {
     }
 
     #[test]
+    fn parse_streaminfo_rejects_invalid_bits_per_sample() {
+        let mut h = flac_header_44100_16_2();
+        // Encode bps-1 = 0 (=> 1 bit/sample, invalid in FLAC STREAMINFO).
+        h[20] &= 0xFE;
+        h[21] &= 0x0F;
+        let err = parse_streaminfo(&h).unwrap_err();
+        assert!(err.to_string().contains("bits per sample must be in 4..=32"));
+    }
+
+    #[test]
     fn create_decoder_from_header() {
         let header = CodecHeader {
             codec: "flac".into(),
@@ -490,5 +503,40 @@ mod tests {
             decoded_samples > 0,
             "expected decoded audio from rusty_flac frames"
         );
+    }
+
+    #[test]
+    fn set_header_error_preserves_previous_decoder_state() {
+        let valid_header = CodecHeader {
+            codec: "flac".into(),
+            payload: flac_header_48000_32_2(),
+        };
+        let mut dec = create(&valid_header).unwrap();
+
+        let input = [i32::MAX, i32::MIN + 1, 123_456, -123_456];
+        let mut before = encode_flac_frames(48_000, 2, 32, &input);
+        assert!(dec.decode(&mut before).unwrap());
+        let before_out = bytes_to_f32(&before);
+        assert_eq!(before_out.len(), input.len());
+        assert!((before_out[0] - 1.0).abs() < 1e-6);
+
+        let mut bad = flac_header_44100_16_2();
+        bad[0..4].copy_from_slice(b"NOPE");
+        let err = dec
+            .set_header(&CodecHeader {
+                codec: "flac".into(),
+                payload: bad,
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("not a FLAC header"));
+        assert_eq!(dec.sample_format.rate(), 48000);
+        assert_eq!(dec.sample_format.bits(), 32);
+        assert_eq!(dec.sample_format.channels(), 2);
+
+        let mut after = encode_flac_frames(48_000, 2, 32, &input);
+        assert!(dec.decode(&mut after).unwrap());
+        let after_out = bytes_to_f32(&after);
+        assert_eq!(after_out.len(), input.len());
+        assert!((after_out[0] - 1.0).abs() < 1e-6);
     }
 }

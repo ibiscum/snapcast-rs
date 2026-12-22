@@ -153,11 +153,26 @@ fn load_certificates(path: &std::path::Path) -> Result<Vec<CertificateDer<'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, path::PathBuf};
     use snapcast_proto::message::time::Time;
     use tokio::net::TcpListener;
 
     fn ensure_crypto_provider() {
         let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+
+    fn write_temp_file(name: &str, content: &[u8]) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "snapcast-client-wss-{name}-{}-{}.pem",
+            std::process::id(),
+            nonce
+        ));
+        fs::write(&path, content).unwrap();
+        path
     }
 
     #[test]
@@ -262,6 +277,49 @@ mod tests {
         );
         let err = conn.build_tls_config().unwrap_err();
         assert!(err.to_string().contains("server CA certificate"));
+    }
+
+    #[test]
+    fn build_tls_config_rejects_empty_server_ca_file() {
+        ensure_crypto_provider();
+        let server_ca = write_temp_file("server-ca-empty", b"");
+        let conn = WssConnection::new(
+            "example.invalid",
+            1788,
+            WssConfig {
+                server_certificate: Some(server_ca.clone()),
+                ..WssConfig::default()
+            },
+        );
+        let err = conn.build_tls_config().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&format!("no certificates found in {}", server_ca.display()))
+        );
+        let _ = fs::remove_file(server_ca);
+    }
+
+    #[test]
+    fn build_tls_config_rejects_empty_client_certificate_chain() {
+        ensure_crypto_provider();
+        let client_cert = write_temp_file("client-cert-empty", b"");
+        let dummy_key = write_temp_file("client-key-dummy", b"");
+        let conn = WssConnection::new(
+            "example.invalid",
+            1788,
+            WssConfig {
+                certificate: Some(client_cert.clone()),
+                certificate_key: Some(dummy_key.clone()),
+                ..WssConfig::default()
+            },
+        );
+        let err = conn.build_tls_config().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&format!("no certificates found in {}", client_cert.display()))
+        );
+        let _ = fs::remove_file(client_cert);
+        let _ = fs::remove_file(dummy_key);
     }
 
     #[tokio::test]

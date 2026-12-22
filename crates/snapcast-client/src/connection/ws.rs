@@ -370,6 +370,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recv_frame_rejects_oversized_payload_declared_in_header() {
+        let (mut client_ws, mut server_ws) = ws_pair().await.unwrap();
+        let max = snapcast_proto::DEFAULT_MAX_PAYLOAD_SIZE;
+        let bad_header = BaseMessage {
+            msg_type: MessageType::StreamTags,
+            id: 1,
+            refers_to: 0,
+            sent: Timeval::default(),
+            received: Timeval::default(),
+            size: max + 1,
+        };
+        // Keep the frame within tungstenite's message-size limit so the
+        // Snapcast payload-size guard is the failing check.
+        let mut frame = bad_header.to_bytes().unwrap();
+        frame.extend_from_slice(&vec![0u8; max as usize]);
+        server_ws.send(Message::Binary(frame.into())).await.unwrap();
+
+        let err = client_ws.recv().await.unwrap_err();
+        assert!(err.to_string().contains("payload too large"));
+    }
+
+    #[tokio::test]
     async fn recv_frame_close_errors() {
         let (mut client_ws, mut server_ws) = ws_pair().await.unwrap();
         server_ws.close(None).await.unwrap();

@@ -323,6 +323,22 @@ mod tests {
     }
 
     #[test]
+    fn invalid_encryption_marker_is_rejected() {
+        let mut dec = plain_decoder();
+        dec.set_header(&mk_header(valid_header_payload(48000, 2, 32)))
+            .unwrap();
+        let mut header = encrypted_header_payload(44100);
+        header[F32LZ4_HEADER_LEN..F32LZ4_HEADER_LEN + F32LZ4_ENC_MARKER.len()]
+            .copy_from_slice(b"BAD!");
+        let err = dec.set_header(&mk_header(header)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("invalid F32LZ4 encryption extension")
+        );
+        assert_eq!(dec.sample_format, SampleFormat::new(48000, 32, 2));
+    }
+
+    #[test]
     fn encrypted_header_requires_encryption_support_and_a_key() {
         let mut dec = plain_decoder();
         dec.set_header(&mk_header(valid_header_payload(48000, 2, 32)))
@@ -371,6 +387,17 @@ mod tests {
             assert!(!dec.decode(&mut data).unwrap());
             assert_eq!(data, original);
         }
+    }
+
+    #[test]
+    fn chunk_without_declared_size_prefix_is_rejected() {
+        let mut dec = plain_decoder();
+        dec.set_header(&mk_header(valid_header_payload(48000, 2, 32)))
+            .unwrap();
+        let original = vec![1, 2, 3];
+        let mut data = original.clone();
+        assert!(!dec.decode(&mut data).unwrap());
+        assert_eq!(data, original);
     }
 
     #[test]

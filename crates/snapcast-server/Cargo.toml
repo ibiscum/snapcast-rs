@@ -27,14 +27,14 @@ anyhow = { workspace = true }
 # block at a time, so the parallel path doesn't apply. See
 # docs/flac-encoder-evaluation.md for the evaluation behind this choice.
 flacenc = { version = "0.5", default-features = false, optional = true }
-rusty_flac = { version = "0.5.2", optional = true }
+rusty_flac = { version = "0.7.0", optional = true }
 audiopus = { workspace = true, optional = true }
 audiopus_sys = { version = "0.2.2", optional = true, features = ["dynamic"] }
 vorbis_rs = { version = "0.5", optional = true }
 ogg = { version = "0.9", optional = true }
 lz4_flex = { version = "^0.14.2", optional = true }
 uuid = { version = "1.23.0", features = ["v4"] }
-getrandom = "0.4.2"
+getrandom = "0.4.3"
 
 [features]
 default = ["flac"]

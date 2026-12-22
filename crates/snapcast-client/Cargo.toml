@@ -30,7 +30,7 @@ rustls-native-certs = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 rubato = { workspace = true, optional = true }
 audioadapter-buffers = { workspace = true, optional = true }
-rtrb = { version = "0.3", optional = true }
+rtrb = { version = "0.4.1", optional = true }
 lz4_flex = { version = "^0.14.2", optional = true }
 
 [features]
@@ -44,8 +44,8 @@ custom-protocol = ["snapcast-proto/custom-protocol"]
 
 [dev-dependencies]
 proptest = "1"
-getrandom = "0.4.2"
-rusty_flac = "0.5.2"
+getrandom = "0.4.3"
+rusty_flac = "0.7.0"
 
 [package.metadata.docs.rs]
 all-features = false

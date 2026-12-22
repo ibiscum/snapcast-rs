@@ -264,9 +264,9 @@ checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
 
 [[package]]
 name = "rusty_flac"
-version = "0.5.2"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8772fd8e55385dc7104fa6fc62b7fd11905bb596c8ee9e76b8236f2e3cd5a0d"
+checksum = "2e3f2697932e78f59c07cd9f91c55874d7103a1bb15765fbe1d2137573cc1c1d"
 
 [[package]]
 name = "seq-macro"
