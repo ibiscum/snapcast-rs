@@ -37,6 +37,7 @@
 ### Documentation
 
 * update FLAC encoder evaluation with measured three-candidate (`flacenc`, `oxideav-flac`, `rusty_flac`) results and current repo integration status for `rusty_flac`
+* document a dedicated friendly-fork sync flow for merging `upstream/main` into `origin/develop`
 
 ## [0.19.0](https://github.com/metaneutrons/snapcast-rs/compare/v0.18.0...v0.19.0) (2026-12-06)
 
