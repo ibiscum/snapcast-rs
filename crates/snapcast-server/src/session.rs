@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use tracing::{Instrument, instrument::WithSubscriber};
 
 use anyhow::{Context, Result};
 use snapcast_proto::MessageType;
@@ -268,12 +269,16 @@ impl SessionServer {
             let ctx = Arc::clone(&self.ctx);
             let event_tx = event_tx.clone();
 
-            tokio::spawn(async move {
-                let result = handle_client(stream, chunk_sub, &ctx, event_tx).await;
-                if let Err(e) = result {
-                    tracing::debug!(%peer, error = %e, "Client session ended");
+            tokio::spawn(
+                async move {
+                    let result = handle_client(stream, chunk_sub, &ctx, event_tx).await;
+                    if let Err(e) = result {
+                        tracing::debug!(%peer, error = %e, "Client session ended");
+                    }
                 }
-            });
+                .in_current_span()
+                .with_current_subscriber(),
+            );
         }
     }
 
@@ -312,7 +317,9 @@ where
         _ => anyhow::bail!("expected Hello, got {:?}", hello_msg.base.msg_type),
     };
 
-    let client_id = hello.id.clone();
+    // Like the C++ server: id plus `#<instance>`, so that several clients on one
+    // host (same MAC or host id) don't collide.
+    let client_id = hello.unique_id();
     tracing::info!(id = %client_id, name = %hello.host_name, mac = %hello.mac, "Client hello");
 
     // Client filter — reject before auth if not accepted
