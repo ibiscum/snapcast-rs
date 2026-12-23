@@ -127,9 +127,11 @@ RUST_LOG=trace,snapclient_rs=trace,snapcast_client=trace,snapcast_client::stream
 
 ### Common findings
 
-- `--player alsa --soundcard hw:X,Y` may fail if the device does not accept
-  F32 format (`snd_pcm_hw_params_set_format ... Invalid argument`).
-  Prefer `plughw:X,Y` or CPAL device selection.
+- `--player alsa --soundcard hw:X,Y` now auto-negotiates ALSA sample format in
+  this order: `FLOAT_LE` -> `S32_LE` -> `S16_LE`.
+  If the device does not support float, snapclient-rs keeps direct `S32_LE`
+  when available and only falls back to `S16_LE` as a last resort.
+  If none of these formats are supported, use `plughw:X,Y` or CPAL selection.
 - CPAL may hit runtime backend errors on some systems (for example
   `snd_pcm_avail_delay ... I/O error (5)`). In that case, test ALSA backend
   directly with `--player alsa`.

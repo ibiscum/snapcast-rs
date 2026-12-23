@@ -404,7 +404,7 @@ fn run_alsa(
     soundcard: &str,
     stop: watch::Receiver<()>,
 ) -> anyhow::Result<()> {
-    use alsa::pcm::{Access, Format, HwParams, PCM};
+    use alsa::pcm::{Access, HwParams, PCM};
     use alsa::{Direction, ValueOr};
 
     let device_name = match parse_soundcard_selector(soundcard)? {
@@ -420,15 +420,14 @@ fn run_alsa(
     let pcm = PCM::new(&device_name, Direction::Playback, false)?;
     let hwp = HwParams::any(&pcm)?;
     hwp.set_access(Access::RWInterleaved)?;
-    hwp.set_format(Format::float())?;
     hwp.set_channels(u32::from(format.channels()))?;
     hwp.set_rate(format.rate(), ValueOr::Nearest)?;
+    let output_format = negotiate_alsa_output_format(&hwp)?;
     let _ = hwp.set_period_time_near(20_000, ValueOr::Nearest);
     let _ = hwp.set_buffer_time_near(200_000, ValueOr::Nearest);
     pcm.hw_params(&hwp)?;
     pcm.prepare()?;
 
-    let io = pcm.io_f32()?;
     let device_rate = hwp.get_rate()?;
     let device_channels = usize::try_from(hwp.get_channels()?).unwrap_or(0);
     anyhow::ensure!(device_channels > 0, "ALSA reported zero output channels");
@@ -471,6 +470,8 @@ fn run_alsa(
     );
 
     let mut output = vec![0.0f32; period_frames * device_channels];
+    let mut output_i32 = Vec::new();
+    let mut output_i16 = Vec::new();
     let mut pcm_buf: Vec<u8> = Vec::new();
 
     run_output(
@@ -481,6 +482,7 @@ fn run_alsa(
                 device = %device_name,
                 rate = device_rate,
                 channels = device_channels,
+                output_format = output_format.name(),
                 "Audio playback started"
             );
             #[cfg(target_os = "linux")]
@@ -575,16 +577,22 @@ fn run_alsa(
 
                 apply_software_volume(&mut output, volume.gain());
 
-                let mut offset = 0usize;
-                while offset < output.len() {
-                    match io.writei(&output[offset..]) {
-                        Ok(written_frames) => offset += written_frames * device_channels,
-                        Err(err) if matches!(err.errno(), libc::EPIPE | libc::ESTRPIPE) => {
-                            tracing::warn!(backend = "alsa", error = %err, "Audio stream xrun");
-                            pcm.prepare()?;
-                            break;
-                        }
-                        Err(err) => return Err(err.into()),
+                match output_format {
+                    AlsaPlaybackFormat::Float32 => {
+                        let io = pcm.io_f32()?;
+                        write_alsa_frames(&pcm, &io, &output, device_channels)?;
+                    }
+                    AlsaPlaybackFormat::S32Le => {
+                        output_i32.resize(output.len(), 0);
+                        convert_f32_to_i32_le(&output, &mut output_i32);
+                        let io = pcm.io_i32()?;
+                        write_alsa_frames(&pcm, &io, &output_i32, device_channels)?;
+                    }
+                    AlsaPlaybackFormat::S16Le => {
+                        output_i16.resize(output.len(), 0);
+                        convert_f32_to_i16_le(&output, &mut output_i16);
+                        let io = pcm.io_i16()?;
+                        write_alsa_frames(&pcm, &io, &output_i16, device_channels)?;
                     }
                 }
                 #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
@@ -613,6 +621,102 @@ fn run_alsa(
             s.format() == format && s.encoding() == encoding
         },
     )
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "alsa-backend")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlsaPlaybackFormat {
+    Float32,
+    S32Le,
+    S16Le,
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "alsa-backend")))]
+impl AlsaPlaybackFormat {
+    const ORDERED_FALLBACKS: [Self; 3] = [Self::Float32, Self::S32Le, Self::S16Le];
+
+    #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+    fn alsa_format(self) -> alsa::pcm::Format {
+        match self {
+            Self::Float32 => alsa::pcm::Format::float(),
+            Self::S32Le => alsa::pcm::Format::s32(),
+            Self::S16Le => alsa::pcm::Format::s16(),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Float32 => "FLOAT_LE",
+            Self::S32Le => "S32_LE",
+            Self::S16Le => "S16_LE",
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+fn negotiate_alsa_output_format(hwp: &alsa::pcm::HwParams<'_>) -> anyhow::Result<AlsaPlaybackFormat> {
+    for candidate in AlsaPlaybackFormat::ORDERED_FALLBACKS {
+        if hwp.test_format(candidate.alsa_format()).is_ok() {
+            hwp.set_format(candidate.alsa_format())?;
+            if candidate != AlsaPlaybackFormat::Float32 {
+                tracing::warn!(
+                    backend = "alsa",
+                    selected_format = candidate.name(),
+                    "ALSA device does not support FLOAT_LE; using integer output format"
+                );
+            }
+            return Ok(candidate);
+        }
+    }
+    anyhow::bail!("no compatible ALSA output format (requires one of FLOAT_LE, S32_LE, S16_LE)")
+}
+
+#[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+fn write_alsa_frames<T: Copy>(
+    pcm: &alsa::pcm::PCM,
+    io: &alsa::pcm::IO<'_, T>,
+    output: &[T],
+    device_channels: usize,
+) -> anyhow::Result<()> {
+    let mut offset = 0usize;
+    while offset < output.len() {
+        match io.writei(&output[offset..]) {
+            Ok(written_frames) => offset += written_frames * device_channels,
+            Err(err) if matches!(err.errno(), libc::EPIPE | libc::ESTRPIPE) => {
+                tracing::warn!(backend = "alsa", error = %err, "Audio stream xrun");
+                pcm.prepare()?;
+                break;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "alsa-backend")))]
+#[inline]
+fn convert_f32_to_i32_le(input: &[f32], output: &mut [i32]) {
+    for (src, dst) in input.iter().zip(output.iter_mut()) {
+        let clamped = src.clamp(-1.0, 1.0);
+        *dst = if clamped <= -1.0 {
+            i32::MIN
+        } else {
+            (clamped * i32::MAX as f32).round() as i32
+        };
+    }
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "alsa-backend")))]
+#[inline]
+fn convert_f32_to_i16_le(input: &[f32], output: &mut [i16]) {
+    for (src, dst) in input.iter().zip(output.iter_mut()) {
+        let clamped = src.clamp(-1.0, 1.0);
+        *dst = if clamped <= -1.0 {
+            i16::MIN
+        } else {
+            (clamped * i16::MAX as f32).round() as i16
+        };
+    }
 }
 
 fn run_output(
@@ -1088,6 +1192,40 @@ mod tests {
 
         apply_software_volume(&mut out, -1.0);
         assert_eq!(out, [0.0, -0.0]);
+    }
+
+    #[test]
+    fn prefers_s32_over_s16_when_float_is_unavailable() {
+        let selected = AlsaPlaybackFormat::ORDERED_FALLBACKS
+            .into_iter()
+            .find(|f| matches!(f, AlsaPlaybackFormat::S32Le | AlsaPlaybackFormat::S16Le))
+            .unwrap();
+        assert_eq!(selected, AlsaPlaybackFormat::S32Le);
+        assert_eq!(selected.name(), "S32_LE");
+    }
+
+    #[test]
+    fn f32_to_i32_and_i16_conversion_clamps_extrema() {
+        let input = [-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5];
+
+        let mut out_i32 = [0i32; 7];
+        convert_f32_to_i32_le(&input, &mut out_i32);
+        assert_eq!(
+            out_i32,
+            [
+                i32::MIN,
+                i32::MIN,
+                -1_073_741_824,
+                0,
+                1_073_741_824,
+                i32::MAX,
+                i32::MAX
+            ]
+        );
+
+        let mut out_i16 = [0i16; 7];
+        convert_f32_to_i16_le(&input, &mut out_i16);
+        assert_eq!(out_i16, [i16::MIN, i16::MIN, -16_384, 0, 16_384, i16::MAX, i16::MAX]);
     }
 
     #[test]
