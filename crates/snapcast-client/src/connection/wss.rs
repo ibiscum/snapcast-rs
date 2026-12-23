@@ -34,6 +34,7 @@ pub struct WssConnection {
     host: String,
     port: u16,
     config: WssConfig,
+    tls_config: Option<Arc<ClientConfig>>,
 }
 
 impl WssConnection {
@@ -44,6 +45,7 @@ impl WssConnection {
             host: host.to_string(),
             port,
             config,
+            tls_config: None,
         }
     }
 
@@ -53,7 +55,7 @@ impl WssConnection {
     pub async fn connect(&mut self) -> Result<()> {
         let url = websocket_url("wss", &self.host, self.port);
 
-        let connector = Connector::Rustls(self.build_tls_config()?);
+        let connector = Connector::Rustls(self.cached_tls_config()?);
 
         let (ws, _) = tokio_tungstenite::connect_async_tls_with_config(
             &url,
@@ -66,6 +68,15 @@ impl WssConnection {
 
         self.ws = Some(ws);
         Ok(())
+    }
+
+    fn cached_tls_config(&mut self) -> Result<Arc<ClientConfig>> {
+        if let Some(config) = &self.tls_config {
+            return Ok(Arc::clone(config));
+        }
+        let config = self.build_tls_config()?;
+        self.tls_config = Some(Arc::clone(&config));
+        Ok(config)
     }
 
     fn build_tls_config(&self) -> Result<Arc<ClientConfig>> {
@@ -158,7 +169,7 @@ fn load_certificates(path: &std::path::Path) -> Result<Vec<CertificateDer<'stati
 mod tests {
     use super::*;
     use snapcast_proto::message::time::Time;
-    use std::{fs, path::PathBuf};
+    use std::{fs, path::PathBuf, sync::Arc};
     use tokio::net::TcpListener;
 
     fn write_temp_file(name: &str, content: &[u8]) -> PathBuf {
@@ -179,6 +190,7 @@ mod tests {
     fn wss_connection_new_sets_target() {
         let conn = WssConnection::new("example.invalid", 1788, WssConfig::default());
         assert!(conn.ws.is_none());
+        assert!(conn.tls_config.is_none());
         assert_eq!(conn.host, "example.invalid");
         assert_eq!(conn.port, 1788);
         assert_eq!(conn.config, WssConfig::default());
@@ -315,6 +327,14 @@ mod tests {
         )));
         let _ = fs::remove_file(client_cert);
         let _ = fs::remove_file(dummy_key);
+    }
+
+    #[test]
+    fn cached_tls_config_reuses_built_instance() {
+        let mut conn = WssConnection::new("example.invalid", 1788, WssConfig::default());
+        let cfg1 = conn.cached_tls_config().unwrap();
+        let cfg2 = conn.cached_tls_config().unwrap();
+        assert!(Arc::ptr_eq(&cfg1, &cfg2));
     }
 
     #[tokio::test]

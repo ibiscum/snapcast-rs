@@ -43,15 +43,17 @@ impl DoubleBuffer {
         if self.buf.is_empty() {
             return 0;
         }
-        let mut sorted: Vec<i64> = self.buf.iter().copied().collect();
-        sorted.sort_unstable();
+        let mut values: Vec<i64> = self.buf.iter().copied().collect();
 
-        if mean_count <= 1 || sorted.len() < mean_count {
-            sorted[sorted.len() / 2]
+        if mean_count <= 1 || values.len() < mean_count {
+            let middle = values.len() / 2;
+            let (_, median, _) = values.select_nth_unstable(middle);
+            *median
         } else {
-            let low = (sorted.len() - mean_count).div_ceil(2);
+            values.sort_unstable();
+            let low = (values.len() - mean_count).div_ceil(2);
             let high = low + mean_count;
-            let sum: i128 = sorted[low..high].iter().map(|&v| v as i128).sum();
+            let sum: i128 = values[low..high].iter().map(|&v| v as i128).sum();
             let avg = sum / mean_count as i128;
             i64::try_from(avg).expect("average of i64 values must fit in i64")
         }

@@ -99,13 +99,7 @@ pub(super) async fn recv_frame(ws: &mut WsStream) -> Result<TypedMessage> {
                 base.received = super::steady_time_of_day();
                 super::ensure_payload_size(base.size)?;
                 let payload = &data[BaseMessage::HEADER_SIZE..];
-                anyhow::ensure!(
-                    payload.len() == base.size as usize,
-                    "payload size mismatch: header={}, actual={}",
-                    base.size,
-                    payload.len()
-                );
-                return factory::deserialize(base, payload)
+                return factory::deserialize_strict(base, payload)
                     .map_err(|e| anyhow::anyhow!("deserialize: {e}"));
             }
             Message::Close(_) => anyhow::bail!("WebSocket closed"),

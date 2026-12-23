@@ -308,9 +308,16 @@ impl Controller {
                 if let Some(ref mut dec) = self.decoder {
                     let mut data = wc.payload;
                     if dec.decode(&mut data)? {
+                        let samples_for_audio_tx = if self.audio_tx.capacity() > 0 {
+                            Some(samples_to_f32(&data, self.sample_format, self.sample_encoding)?)
+                        } else {
+                            tracing::warn!("dropping decoded audio frame: audio channel is full");
+                            None
+                        };
+
                         let chunk = PcmChunk::new_with_encoding(
                             wc.timestamp,
-                            data.clone(),
+                            data,
                             self.sample_format,
                             self.sample_encoding,
                         );
@@ -321,11 +328,7 @@ impl Controller {
                                 .add_chunk(chunk);
                         }
 
-                        // Also send to external audio_tx
-                        let samples =
-                            samples_to_f32(&data, self.sample_format, self.sample_encoding)?;
-
-                        if !samples.is_empty() {
+                        if let Some(samples) = samples_for_audio_tx.filter(|s| !s.is_empty()) {
                             match self.audio_tx.try_send(crate::AudioFrame {
                                 samples,
                                 sample_rate: self.sample_format.rate(),
@@ -774,6 +777,45 @@ mod tests {
         };
         ctrl.handle_message(msg).unwrap();
         assert!(audio_rx.try_recv().is_err(), "no decoder → no audio frame");
+    }
+
+    #[test]
+    fn handle_wirechunk_skips_conversion_when_audio_queue_is_full() {
+        let (event_tx, _event_rx) = mpsc::channel(8);
+        let (audio_tx, mut audio_rx) = mpsc::channel(1);
+        let time_provider = Arc::new(Mutex::new(TimeProvider::new()));
+        let stream = Arc::new(Mutex::new(Stream::new(SampleFormat::new(48000, 16, 2))));
+        let cfg = crate::ClientConfig {
+            scheme: snapcast_proto::SCHEME_TCP.into(),
+            host: "example.invalid".into(),
+            ..Default::default()
+        };
+        let mut ctrl =
+            Controller::new(cfg, event_tx, audio_tx, time_provider, Arc::clone(&stream)).unwrap();
+        ctrl.decoder = Some(Box::new(NullDecoder::new()));
+        ctrl.sample_format = SampleFormat::new(48000, 8, 2);
+        ctrl.sample_encoding = SampleEncoding::PcmInt;
+
+        ctrl.audio_tx
+            .try_send(crate::AudioFrame {
+                samples: vec![0.0],
+                sample_rate: 48000,
+                channels: 2,
+                timestamp_usec: 0,
+            })
+            .unwrap();
+
+        let msg = TypedMessage {
+            base: base(MessageType::WireChunk),
+            payload: MessagePayload::WireChunk(WireChunk {
+                timestamp: Timeval { sec: 1, usec: 0 },
+                payload: vec![1u8, 2, 3, 4],
+            }),
+        };
+        assert!(ctrl.handle_message(msg).is_ok());
+
+        assert!(audio_rx.try_recv().is_ok());
+        assert!(audio_rx.try_recv().is_err());
     }
 
     // ---- init_audio_pipeline ----

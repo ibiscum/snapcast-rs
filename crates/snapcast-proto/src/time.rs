@@ -84,6 +84,7 @@ fn monotonic_usec() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn now_usec_is_positive_and_monotonic() {
@@ -94,5 +95,18 @@ mod tests {
             assert!(cur >= prev, "clock must not go backwards: {prev} -> {cur}");
             prev = cur;
         }
+    }
+
+    #[test]
+    fn now_usec_advances_over_time() {
+        let start = now_usec();
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(1));
+            let cur = now_usec();
+            if cur > start {
+                return;
+            }
+        }
+        panic!("clock did not advance from start value {start}");
     }
 }

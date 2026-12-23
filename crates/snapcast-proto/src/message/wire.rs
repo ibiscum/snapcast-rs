@@ -1,4 +1,4 @@
-//! Wire format helpers for length-prefixed strings and byte arrays.
+//! Wire format helpers for length-prefixed strings, byte arrays, and JSON payloads.
 
 use std::io::{Read, Write};
 
@@ -85,8 +85,8 @@ pub fn read_json<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<T, ProtoErro
 
 /// Write a value as a length-prefixed JSON payload (u32 LE length + UTF-8 JSON).
 pub fn write_json<W: Write, T: Serialize>(w: &mut W, value: &T) -> Result<(), ProtoError> {
-    let json = serde_json::to_string(value)?;
-    write_string(w, &json)
+    let json = serde_json::to_vec(value)?;
+    write_bytes(w, &json)
 }
 
 /// Wire size of a value serialized as a length-prefixed JSON payload.
@@ -155,7 +155,7 @@ mod tests {
         assert_eq!(buf, [0x00, 0x00, 0x00, 0x00]);
         let mut cursor = std::io::Cursor::new(&buf);
         let decoded = read_bytes(&mut cursor).unwrap();
-        assert!(decoded.is_empty());
+        assert_eq!(decoded.len(), 0);
     }
 
     #[test]
@@ -236,6 +236,23 @@ mod tests {
     }
 
     #[test]
+    fn write_json_matches_write_string_wire_format() {
+        let payload = JsonFixture {
+            value: 42,
+            flag: true,
+        };
+        let expected_json = serde_json::to_string(&payload).unwrap();
+
+        let mut via_write_string = Vec::new();
+        write_string(&mut via_write_string, &expected_json).unwrap();
+
+        let mut via_write_json = Vec::new();
+        write_json(&mut via_write_json, &payload).unwrap();
+
+        assert_eq!(via_write_json, via_write_string);
+    }
+
+    #[test]
     fn malformed_json_is_json_error() {
         let bad = b"{\"value\":,}";
         let mut buf = Vec::new();
@@ -246,6 +263,28 @@ mod tests {
             read_json::<_, JsonFixture>(&mut cursor),
             Err(ProtoError::Json(_))
         ));
+    }
+
+    #[test]
+    fn read_json_consumes_only_declared_payload_and_leaves_trailing_bytes() {
+        let payload = br#"{"value":7,"flag":false}"#;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(payload);
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+        let mut cursor = std::io::Cursor::new(buf);
+        let decoded: JsonFixture = read_json(&mut cursor).unwrap();
+        assert_eq!(
+            decoded,
+            JsonFixture {
+                value: 7,
+                flag: false,
+            }
+        );
+        let mut trailing = [0u8; 2];
+        use std::io::Read as _;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing, [0xAA, 0xBB]);
     }
 
     #[test]
@@ -299,6 +338,19 @@ mod tests {
         let mut writer = FailingWriter;
         assert!(matches!(
             write_bytes(&mut writer, &[1, 2, 3]),
+            Err(ProtoError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn write_json_propagates_io_errors() {
+        let payload = JsonFixture {
+            value: 1,
+            flag: true,
+        };
+        let mut writer = FailingWriter;
+        assert!(matches!(
+            write_json(&mut writer, &payload),
             Err(ProtoError::Io(_))
         ));
     }

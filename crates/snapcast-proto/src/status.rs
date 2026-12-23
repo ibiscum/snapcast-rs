@@ -4,6 +4,7 @@
 //! talking to C++ snapserver (deserialize). Also used by embedders like SnapDog.
 
 use std::collections::HashMap;
+use std::borrow::Cow;
 
 use serde::de::Deserializer;
 use serde::ser::Serializer;
@@ -239,8 +240,8 @@ impl<'de> Deserialize<'de> for StreamStatus {
     where
         D: Deserializer<'de>,
     {
-        let value = String::deserialize(deserializer)?;
-        Ok(Self::from(value.as_str()))
+        let value = Cow::<'de, str>::deserialize(deserializer)?;
+        Ok(Self::from(value.as_ref()))
     }
 }
 
@@ -384,6 +385,25 @@ mod tests {
     }
 
     #[test]
+    fn serde_stream_status_is_case_insensitive_for_known_values() {
+        let disabled = r#"{
+                "id":"s1",
+                "status":"DiSaBlEd",
+                "uri":{"raw":"tcp://localhost","scheme":"tcp"}
+            }"#;
+        let decoded: Stream = serde_json::from_str(disabled).unwrap();
+        assert_eq!(decoded.status, StreamStatus::Disabled);
+
+        let idle = r#"{
+                "id":"s2",
+                "status":"IDLE",
+                "uri":{"raw":"tcp://localhost","scheme":"tcp"}
+            }"#;
+        let decoded: Stream = serde_json::from_str(idle).unwrap();
+        assert_eq!(decoded.status, StreamStatus::Idle);
+    }
+
+    #[test]
     fn missing_defaulted_fields_are_filled() {
         let client = r#"{
                 "id":"c1",
@@ -438,6 +458,18 @@ mod tests {
             }"#;
         let props: StreamProperties = serde_json::from_str(stream_props).unwrap();
         assert_eq!(props.volume, Some(u16::MAX));
+    }
+
+    #[test]
+    fn snapserver_default_tracks_protocol_constants() {
+        let snapserver = Snapserver::default();
+        assert_eq!(snapserver.name, "snapcast-rs");
+        assert_eq!(snapserver.protocol_version, crate::PROTOCOL_VERSION);
+        assert_eq!(
+            snapserver.control_protocol_version,
+            crate::CONTROL_PROTOCOL_VERSION
+        );
+        assert_eq!(snapserver.version, env!("CARGO_PKG_VERSION"));
     }
 }
 
@@ -566,6 +598,29 @@ mod stream_properties_tests {
         .unwrap();
         assert_eq!(props.playback_status.as_deref(), Some("playing"));
         assert!(props.can_go_next);
+    }
+
+    #[test]
+    fn stream_properties_parse_all_legacy_snake_case_aliases() {
+        let props: StreamProperties = serde_json::from_value(serde_json::json!({
+            "playback_status": "playing",
+            "loop_status": "none",
+            "can_go_next": true,
+            "can_go_previous": true,
+            "can_play": true,
+            "can_pause": true,
+            "can_seek": true,
+            "can_control": true
+        }))
+        .unwrap();
+        assert_eq!(props.playback_status.as_deref(), Some("playing"));
+        assert_eq!(props.loop_status.as_deref(), Some("none"));
+        assert!(props.can_go_next);
+        assert!(props.can_go_previous);
+        assert!(props.can_play);
+        assert!(props.can_pause);
+        assert!(props.can_seek);
+        assert!(props.can_control);
     }
 
     #[test]

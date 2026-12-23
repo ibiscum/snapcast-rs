@@ -32,6 +32,7 @@ use proptest::prelude::*;
 
 use snapcast_proto::MessageType;
 use snapcast_proto::message::base::BaseMessage;
+use snapcast_proto::message::base::ProtoError;
 use snapcast_proto::message::client_info::ClientInfo;
 use snapcast_proto::message::codec_header::CodecHeader;
 use snapcast_proto::message::error::Error;
@@ -172,6 +173,15 @@ fn frame_round_trip(msg_type: MessageType, payload: MessagePayload) -> MessagePa
     typed.payload
 }
 
+macro_rules! prop_assert_payload_variant_eq {
+    ($out:expr, $variant:path, $expected:expr, $label:literal) => {
+        match $out {
+            $variant(value) => prop_assert_eq!(value, $expected),
+            other => prop_assert!(false, concat!("expected ", $label, ", got {:?}"), other),
+        }
+    };
+}
+
 proptest! {
     // ---- Direct write_to / read_from round-trips (PartialEq) --------------
 
@@ -236,19 +246,13 @@ proptest! {
     #[test]
     fn prop_frame_time(msg in arb_time()) {
         let out = frame_round_trip(MessageType::Time, MessagePayload::Time(msg.clone()));
-        match out {
-            MessagePayload::Time(t) => prop_assert_eq!(t, msg),
-            other => prop_assert!(false, "expected Time, got {:?}", other),
-        }
+        prop_assert_payload_variant_eq!(out, MessagePayload::Time, msg, "Time");
     }
 
     #[test]
     fn prop_frame_hello(msg in arb_hello()) {
         let out = frame_round_trip(MessageType::Hello, MessagePayload::Hello(msg.clone()));
-        match out {
-            MessagePayload::Hello(h) => prop_assert_eq!(h, msg),
-            other => prop_assert!(false, "expected Hello, got {:?}", other),
-        }
+        prop_assert_payload_variant_eq!(out, MessagePayload::Hello, msg, "Hello");
     }
 
     #[test]
@@ -257,10 +261,7 @@ proptest! {
             MessageType::ServerSettings,
             MessagePayload::ServerSettings(msg.clone()),
         );
-        match out {
-            MessagePayload::ServerSettings(s) => prop_assert_eq!(s, msg),
-            other => prop_assert!(false, "expected ServerSettings, got {:?}", other),
-        }
+        prop_assert_payload_variant_eq!(out, MessagePayload::ServerSettings, msg, "ServerSettings");
     }
 
     #[test]
@@ -269,10 +270,7 @@ proptest! {
             MessageType::ClientInfo,
             MessagePayload::ClientInfo(msg.clone()),
         );
-        match out {
-            MessagePayload::ClientInfo(c) => prop_assert_eq!(c, msg),
-            other => prop_assert!(false, "expected ClientInfo, got {:?}", other),
-        }
+        prop_assert_payload_variant_eq!(out, MessagePayload::ClientInfo, msg, "ClientInfo");
     }
 
     #[test]
@@ -281,10 +279,7 @@ proptest! {
             MessageType::CodecHeader,
             MessagePayload::CodecHeader(msg.clone()),
         );
-        match out {
-            MessagePayload::CodecHeader(c) => prop_assert_eq!(c, msg),
-            other => prop_assert!(false, "expected CodecHeader, got {:?}", other),
-        }
+        prop_assert_payload_variant_eq!(out, MessagePayload::CodecHeader, msg, "CodecHeader");
     }
 
     #[test]
@@ -293,19 +288,13 @@ proptest! {
             MessageType::WireChunk,
             MessagePayload::WireChunk(msg.clone()),
         );
-        match out {
-            MessagePayload::WireChunk(w) => prop_assert_eq!(w, msg),
-            other => prop_assert!(false, "expected WireChunk, got {:?}", other),
-        }
+        prop_assert_payload_variant_eq!(out, MessagePayload::WireChunk, msg, "WireChunk");
     }
 
     #[test]
     fn prop_frame_error(msg in arb_error()) {
         let out = frame_round_trip(MessageType::Error, MessagePayload::Error(msg.clone()));
-        match out {
-            MessagePayload::Error(e) => prop_assert_eq!(e, msg),
-            other => prop_assert!(false, "expected Error, got {:?}", other),
-        }
+        prop_assert_payload_variant_eq!(out, MessagePayload::Error, msg, "Error");
     }
 
     // StreamTags carries raw bytes; the factory copies them verbatim on both
@@ -316,10 +305,7 @@ proptest! {
             MessageType::StreamTags,
             MessagePayload::StreamTags(data.clone()),
         );
-        match out {
-            MessagePayload::StreamTags(d) => prop_assert_eq!(d, data),
-            other => prop_assert!(false, "expected StreamTags, got {:?}", other),
-        }
+        prop_assert_payload_variant_eq!(out, MessagePayload::StreamTags, data, "StreamTags");
     }
 
     // ---- No-panic fuzz on untrusted parsing entry points -----------------
@@ -352,6 +338,32 @@ proptest! {
         let _ = factory::deserialize(base, &payload);
     }
 
+    /// Header-declared size must exactly match the supplied payload bytes.
+    #[test]
+    fn prop_factory_deserialize_rejects_size_mismatch(
+        msg_type_raw in any::<u16>(),
+        claimed_size in 0u32..=((MAX_PAYLOAD as u32) * 2),
+        payload in prop::collection::vec(any::<u8>(), 0..=MAX_PAYLOAD),
+    ) {
+        prop_assume!(claimed_size as usize != payload.len());
+        let base = BaseMessage {
+            msg_type: MessageType::from_u16(msg_type_raw),
+            id: 0,
+            refers_to: 0,
+            sent: Timeval::default(),
+            received: Timeval::default(),
+            size: claimed_size,
+        };
+        let err = factory::deserialize(base, &payload).expect_err("size mismatch must fail");
+        match err {
+            ProtoError::PayloadSizeMismatch { declared, actual } => {
+                prop_assert_eq!(declared, claimed_size);
+                prop_assert_eq!(actual, payload.len());
+            }
+            other => prop_assert!(false, "expected PayloadSizeMismatch, got {:?}", other),
+        }
+    }
+
     #[test]
     fn prop_factory_unknown_type_round_trips_as_raw_stream_tags(
         raw_type in any::<u16>(),
@@ -366,10 +378,12 @@ proptest! {
             size: payload.len() as u32,
         };
         let out = factory::deserialize(base, &payload).expect("deserialize");
-        match out.payload {
-            MessagePayload::StreamTags(bytes) => prop_assert_eq!(bytes, payload),
-            other => prop_assert!(false, "expected StreamTags for Unknown, got {:?}", other),
-        }
+        prop_assert_payload_variant_eq!(
+            out.payload,
+            MessagePayload::StreamTags,
+            payload,
+            "StreamTags for Unknown"
+        );
     }
 
     #[cfg(feature = "custom-protocol")]
@@ -382,9 +396,6 @@ proptest! {
             MessageType::Custom(type_id),
             MessagePayload::Custom(data.clone()),
         );
-        match out {
-            MessagePayload::Custom(d) => prop_assert_eq!(d, data),
-            other => prop_assert!(false, "expected Custom, got {:?}", other),
-        }
+        prop_assert_payload_variant_eq!(out, MessagePayload::Custom, data, "Custom");
     }
 }

@@ -41,38 +41,48 @@ fn main() -> anyhow::Result<()> {
     }
 
     tracing::info!(
-        server = %format!(
-            "{}://{}:{}",
-            settings.server.scheme, settings.server.host, settings.server.port
-        ),
+        scheme = %settings.server.scheme,
+        host = %settings.server.host,
+        port = settings.server.port,
         instance = settings.instance,
         "snapclient-rs starting"
     );
 
-    let mixer_str = mixer_spec(settings.player.mixer.mode, &settings.player.mixer.parameter);
+    let snapcast_client::config::ClientSettings {
+        instance,
+        host_id,
+        server,
+        player,
+        ..
+    } = settings;
+
+    let mixer_str = mixer_spec(player.mixer.mode, &player.mixer.parameter);
     let (mixer, volume_state) = mixer::Mixer::from_str(&mixer_str);
     let mixer = std::sync::Arc::new(mixer);
+    let latency = player.latency;
+    let player_name = player.player_name;
+    let soundcard = player.pcm_device.name;
 
     let config = ClientConfig {
-        scheme: settings.server.scheme.clone(),
-        host: settings.server.host.clone(),
-        port: settings.server.port,
-        auth: settings.server.auth.clone(),
+        scheme: server.scheme,
+        host: server.host,
+        port: server.port,
+        auth: server.auth,
         #[cfg(feature = "tls")]
-        server_certificate: settings.server.server_certificate.clone(),
+        server_certificate: server.server_certificate,
         #[cfg(feature = "tls")]
-        certificate: settings.server.certificate.clone(),
+        certificate: server.certificate,
         #[cfg(feature = "tls")]
-        certificate_key: settings.server.certificate_key.clone(),
+        certificate_key: server.certificate_key,
         #[cfg(feature = "tls")]
-        key_password: settings.server.key_password.clone(),
+        key_password: server.key_password,
         #[cfg(feature = "encryption")]
         encryption_psk: Some(
             encryption_psk.unwrap_or_else(|| snapcast_proto::DEFAULT_ENCRYPTION_PSK.into()),
         ),
-        instance: settings.instance,
-        host_id: settings.host_id.clone(),
-        latency: settings.player.latency,
+        instance,
+        host_id,
+        latency,
         ..ClientConfig::default()
     };
     let rt = tokio::runtime::Runtime::new()?;
@@ -118,8 +128,6 @@ fn main() -> anyhow::Result<()> {
         let player_stream = std::sync::Arc::clone(&client.stream);
         let player_tp = std::sync::Arc::clone(&client.time_provider);
         let player_vol = volume_state.clone();
-        let player_name = settings.player.player_name.clone();
-        let soundcard = settings.player.pcm_device.name.clone();
         let (stop_player, player_stop) = tokio::sync::watch::channel(());
         let mut player_task = tokio::spawn(player::play_audio(
             audio_rx,
@@ -268,10 +276,17 @@ fn list_devices(player: &str) -> anyhow::Result<()> {
 }
 
 fn player_backend_for_listing(player: &str) -> &str {
-    player
-        .trim()
-        .split_once(':')
-        .map_or_else(|| player.trim(), |(name, _)| name.trim())
+    let player = player.trim();
+    let name = player.split_once(':').map_or(player, |(name, _)| name.trim());
+    if name.eq_ignore_ascii_case("cpal") {
+        "cpal"
+    } else if name.eq_ignore_ascii_case("alsa") {
+        "alsa"
+    } else if name.eq_ignore_ascii_case("coreaudio") {
+        "coreaudio"
+    } else {
+        name
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -299,6 +314,7 @@ fn list_devices_linux() -> anyhow::Result<()> {
         .output_devices()
         .context("Failed to enumerate output devices");
     list_output_devices(devices, |idx, device| {
+        let device_id = device.id().ok();
         let description = device.description();
         let name = match &description {
             Ok(description) => description.name(),
@@ -309,7 +325,8 @@ fn list_devices_linux() -> anyhow::Result<()> {
         };
         let is_default = default_id
             .as_ref()
-            .is_some_and(|default_id| device.id().is_ok_and(|id| &id == default_id));
+            .zip(device_id.as_ref())
+            .is_some_and(|(default_id, id)| id == default_id);
 
         if is_default {
             println!("{idx}: {name} (default)");
@@ -437,14 +454,10 @@ fn discover_snapcast(service_type: &str) -> anyhow::Result<(String, u16)> {
     let mdns = mdns_sd::ServiceDaemon::new()?;
     let receiver = mdns.browse(service_type)?;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-
-    loop {
+    let result = loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
-            if let Err(e) = mdns.stop_browse(service_type) {
-                tracing::warn!(error = %e, "failed to stop mDNS browse");
-            }
-            anyhow::bail!("timed out after 5s");
+            break Err(anyhow::anyhow!("timed out after 5s"));
         }
         match receiver.recv_timeout(remaining) {
             Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => {
@@ -456,20 +469,16 @@ fn discover_snapcast(service_type: &str) -> anyhow::Result<(String, u16)> {
                     .unwrap_or_else(|| info.get_hostname().trim_end_matches('.').to_string());
                 let port = info.get_port();
                 tracing::info!(host = %host, port, "Discovered snapserver via mDNS");
-                if let Err(e) = mdns.stop_browse(service_type) {
-                    tracing::warn!(error = %e, "failed to stop mDNS browse");
-                }
-                return Ok((host, port));
+                break Ok((host, port));
             }
             Ok(_) => continue,
-            Err(_) => {
-                if let Err(e) = mdns.stop_browse(service_type) {
-                    tracing::warn!(error = %e, "failed to stop mDNS browse");
-                }
-                anyhow::bail!("mDNS discovery timed out after 5s");
-            }
+            Err(_) => break Err(anyhow::anyhow!("mDNS discovery timed out after 5s")),
         }
+    };
+    if let Err(e) = mdns.stop_browse(service_type) {
+        tracing::warn!(error = %e, "failed to stop mDNS browse");
     }
+    result
 }
 
 #[cfg(feature = "mdns")]
@@ -562,11 +571,14 @@ mod tests {
         assert_eq!(player_backend_for_listing(""), "");
         assert_eq!(player_backend_for_listing("cpal"), "cpal");
         assert_eq!(player_backend_for_listing(" cpal "), "cpal");
+        assert_eq!(player_backend_for_listing("CPAL"), "cpal");
         assert_eq!(player_backend_for_listing("alsa:device=hw:0"), "alsa");
+        assert_eq!(player_backend_for_listing(" ALSA:device=hw:0 "), "alsa");
         assert_eq!(
             player_backend_for_listing(" coreaudio:default "),
             "coreaudio"
         );
+        assert_eq!(player_backend_for_listing("COREAUDIO"), "coreaudio");
     }
 
     #[cfg(target_os = "linux")]

@@ -91,8 +91,13 @@ impl FromStr for SampleFormat {
 
     /// Parse from `"rate:bits:channels"` string. `*` means 0 (unspecified).
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let parts: Vec<&str> = s.split(':').collect();
-        if parts.len() != 3 {
+        let mut parts = s.split(':');
+        let (Some(rate_part), Some(bits_part), Some(channels_part)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(SampleFormatError::InvalidFormat(s.to_string()));
+        };
+        if parts.next().is_some() {
             return Err(SampleFormatError::InvalidFormat(s.to_string()));
         }
         let parse_u32 = |p: &str| -> Result<u32, SampleFormatError> {
@@ -109,9 +114,9 @@ impl FromStr for SampleFormat {
                     .map_err(|_| SampleFormatError::InvalidFormat(s.to_string()))
             }
         };
-        let rate = parse_u32(parts[0])?;
-        let bits = parse_u16(parts[1])?;
-        let channels = parse_u16(parts[2])?;
+        let rate = parse_u32(rate_part)?;
+        let bits = parse_u16(bits_part)?;
+        let channels = parse_u16(channels_part)?;
         Ok(Self::new(rate, bits, channels))
     }
 }
@@ -172,6 +177,21 @@ mod tests {
     }
 
     #[test]
+    fn parse_zero_and_wildcard_are_equivalent_per_field() {
+        let rate_zero: SampleFormat = "0:16:2".parse().unwrap();
+        let rate_wild: SampleFormat = "*:16:2".parse().unwrap();
+        assert_eq!(rate_zero, rate_wild);
+
+        let bits_zero: SampleFormat = "48000:0:2".parse().unwrap();
+        let bits_wild: SampleFormat = "48000:*:2".parse().unwrap();
+        assert_eq!(bits_zero, bits_wild);
+
+        let channels_zero: SampleFormat = "48000:16:0".parse().unwrap();
+        let channels_wild: SampleFormat = "48000:16:*".parse().unwrap();
+        assert_eq!(channels_zero, channels_wild);
+    }
+
+    #[test]
     fn parse_invalid_format() {
         assert!("48000:16".parse::<SampleFormat>().is_err());
         assert!("48000:16:2:1".parse::<SampleFormat>().is_err());
@@ -191,6 +211,12 @@ mod tests {
     #[test]
     fn parse_invalid_number_reports_invalid_number_variant() {
         let err = "abc:16:2".parse::<SampleFormat>().unwrap_err();
+        assert!(matches!(err, SampleFormatError::InvalidNumber(_)));
+    }
+
+    #[test]
+    fn parse_negative_number_reports_invalid_number_variant() {
+        let err = "48000:-16:2".parse::<SampleFormat>().unwrap_err();
         assert!(matches!(err, SampleFormatError::InvalidNumber(_)));
     }
 
@@ -245,6 +271,14 @@ mod tests {
         assert_eq!(sf.ms_rate(), 0.0);
         assert!(sf.frames_to_ms(1).is_infinite());
         assert!(sf.frames_to_ms(0).is_nan());
+    }
+
+    #[test]
+    fn is_initialized_tracks_any_non_zero_field() {
+        assert!(!SampleFormat::new(0, 0, 0).is_initialized());
+        assert!(SampleFormat::new(48_000, 0, 0).is_initialized());
+        assert!(SampleFormat::new(0, 16, 0).is_initialized());
+        assert!(SampleFormat::new(0, 0, 2).is_initialized());
     }
 
     #[test]

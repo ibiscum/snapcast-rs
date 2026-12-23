@@ -6,8 +6,6 @@ use anyhow::Result;
 use snapcast_proto::SampleFormat;
 use snapcast_proto::message::codec_header::CodecHeader;
 
-use crate::stream::SampleEncoding;
-
 use super::Decoder;
 
 /// Decoder for the Snapcast `null` wire codec.
@@ -17,7 +15,7 @@ pub struct NullDecoder;
 impl NullDecoder {
     /// Construct a null decoder.
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
@@ -29,15 +27,12 @@ impl Decoder for NullDecoder {
     fn decode(&mut self, _data: &mut Vec<u8>) -> Result<bool> {
         Ok(true)
     }
-
-    fn output_encoding(&self) -> SampleEncoding {
-        SampleEncoding::PcmInt
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stream::SampleEncoding;
 
     #[test]
     fn null_codec_ignores_header_and_returns_default_format() {
@@ -64,6 +59,6 @@ mod tests {
         let mut dec = NullDecoder::new();
         let mut bytes = Vec::new();
         assert!(dec.decode(&mut bytes).unwrap());
-        assert!(bytes.is_empty());
+        assert_eq!(bytes, Vec::<u8>::new());
     }
 }

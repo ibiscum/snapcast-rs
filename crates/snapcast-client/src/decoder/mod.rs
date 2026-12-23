@@ -35,7 +35,7 @@ pub struct PcmDecoder;
 impl PcmDecoder {
     /// Create a new PCM passthrough decoder.
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
@@ -56,9 +56,10 @@ fn parse_riff_header(payload: &[u8]) -> Result<SampleFormat> {
     let mut num_channels: u16 = 0;
 
     // Walk chunks until we find "fmt " and "data"
-    while pos + 8 <= payload.len() {
-        let chunk_id = &payload[pos..pos + 4];
-        let chunk_size = u32::from_le_bytes(payload[pos + 4..pos + 8].try_into().unwrap()) as usize;
+    while let Some(chunk_header) = payload[pos..].split_first_chunk::<8>() {
+        let chunk_id = &chunk_header.0[..4];
+        let chunk_size =
+            u32::from_le_bytes(chunk_header.0[4..8].try_into().unwrap()) as usize;
         pos += 8;
         let chunk_end = pos
             .checked_add(chunk_size)
@@ -66,25 +67,26 @@ fn parse_riff_header(payload: &[u8]) -> Result<SampleFormat> {
         if chunk_end > payload.len() {
             bail!("RIFF chunk is truncated");
         }
+        let chunk_body = &payload[pos..chunk_end];
 
         if chunk_id == b"fmt " {
             if chunk_size < 16 {
                 bail!("fmt chunk too small");
             }
-            if pos + 16 > payload.len() {
+            let Some(fmt_body) = chunk_body.split_first_chunk::<16>() else {
                 bail!("fmt chunk too small");
-            }
+            };
             // audio_format: u16 at +0 (skip)
-            num_channels = u16::from_le_bytes(payload[pos + 2..pos + 4].try_into().unwrap());
-            sample_rate = u32::from_le_bytes(payload[pos + 4..pos + 8].try_into().unwrap());
+            num_channels = u16::from_le_bytes(fmt_body.0[2..4].try_into().unwrap());
+            sample_rate = u32::from_le_bytes(fmt_body.0[4..8].try_into().unwrap());
             // byte_rate: u32 at +8 (skip)
             // block_align: u16 at +12 (skip)
-            bits_per_sample = u16::from_le_bytes(payload[pos + 14..pos + 16].try_into().unwrap());
+            bits_per_sample = u16::from_le_bytes(fmt_body.0[14..16].try_into().unwrap());
         } else if chunk_id == b"data" {
             break;
         }
         pos = chunk_end;
-        if chunk_size % 2 == 1 {
+        if !chunk_size.is_multiple_of(2) {
             if pos >= payload.len() {
                 bail!("RIFF chunk padding byte is missing");
             }
@@ -389,5 +391,33 @@ mod tests {
         };
         let mut dec = PcmDecoder::new();
         assert!(dec.set_header(&header).is_err());
+    }
+
+    #[test]
+    fn trailing_partial_chunk_header_is_ignored_after_valid_fmt() {
+        let mut h = Vec::new();
+        h.extend_from_slice(b"RIFF");
+        h.extend_from_slice(&0u32.to_le_bytes());
+        h.extend_from_slice(b"WAVE");
+        h.extend_from_slice(b"fmt ");
+        h.extend_from_slice(&20u32.to_le_bytes());
+        h.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+        h.extend_from_slice(&2u16.to_le_bytes()); // channels
+        h.extend_from_slice(&48000u32.to_le_bytes()); // sample rate
+        h.extend_from_slice(&192000u32.to_le_bytes()); // byte rate
+        h.extend_from_slice(&4u16.to_le_bytes()); // block align
+        h.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        h.extend_from_slice(&[0u8; 4]); // extra fmt bytes
+        h.extend_from_slice(b"JUNK"); // trailing partial chunk header (missing size bytes)
+
+        let header = CodecHeader {
+            codec: "pcm".into(),
+            payload: h,
+        };
+        let mut dec = PcmDecoder::new();
+        let sf = dec.set_header(&header).unwrap();
+        assert_eq!(sf.rate(), 48000);
+        assert_eq!(sf.bits(), 16);
+        assert_eq!(sf.channels(), 2);
     }
 }

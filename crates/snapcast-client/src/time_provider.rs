@@ -11,11 +11,12 @@ use snapcast_proto::Timeval;
 
 use crate::double_buffer::DoubleBuffer;
 
+const SYNC_HISTORY_EXPIRY: Duration = Duration::from_secs(60);
+
 /// Provides the estimated server time based on time sync messages.
 pub struct TimeProvider {
     diff_buffer: DoubleBuffer,
     diff_to_server_usec: AtomicI64,
-    last_median_usec: i64,
     last_sync: Option<Instant>,
 }
 
@@ -31,7 +32,6 @@ impl TimeProvider {
         Self {
             diff_buffer: DoubleBuffer::new(200),
             diff_to_server_usec: AtomicI64::new(0),
-            last_median_usec: 0,
             last_sync: None,
         }
     }
@@ -80,22 +80,20 @@ impl TimeProvider {
 
     fn record_sample(&mut self, usec: i64, now: Instant) {
         if let Some(last) = self.last_sync
-            && now.duration_since(last) > Duration::from_secs(60)
+            && now.duration_since(last) > SYNC_HISTORY_EXPIRY
             && !self.diff_buffer.is_empty()
         {
             self.diff_buffer.clear();
         }
         self.last_sync = Some(now);
 
-        let median = if self.diff_buffer.is_empty() {
-            self.diff_buffer.add(usec);
+        self.diff_buffer.add(usec);
+        let median = if self.diff_buffer.len() == 1 {
             usec
         } else {
-            self.diff_buffer.add(usec);
             self.diff_buffer.median_simple()
         };
-        if median != self.last_median_usec {
-            self.last_median_usec = median;
+        if median != self.diff_to_server_usec.load(Ordering::Relaxed) {
             self.diff_to_server_usec.store(median, Ordering::Relaxed);
         }
     }
@@ -103,7 +101,6 @@ impl TimeProvider {
     pub(crate) fn reset(&mut self) {
         self.diff_buffer.clear();
         self.last_sync = None;
-        self.last_median_usec = 0;
         self.diff_to_server_usec.store(0, Ordering::Relaxed);
     }
 

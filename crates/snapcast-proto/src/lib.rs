@@ -99,15 +99,14 @@ mod tests {
         assert_eq!(DEFAULT_SAMPLE_FORMAT.rate(), 48_000);
         assert_eq!(DEFAULT_SAMPLE_FORMAT.bits(), 16);
         assert_eq!(DEFAULT_SAMPLE_FORMAT.channels(), 2);
-        assert_eq!(
-            DEFAULT_SAMPLE_FORMAT_STRING,
-            format!(
-                "{}:{}:{}",
-                DEFAULT_SAMPLE_FORMAT.rate(),
-                DEFAULT_SAMPLE_FORMAT.bits(),
-                DEFAULT_SAMPLE_FORMAT.channels()
-            )
-        );
+        let mut parts = DEFAULT_SAMPLE_FORMAT_STRING.split(':');
+        let rate = parts.next().and_then(|v| v.parse::<u32>().ok());
+        let bits = parts.next().and_then(|v| v.parse::<u16>().ok());
+        let channels = parts.next().and_then(|v| v.parse::<u16>().ok());
+        assert_eq!(parts.next(), None);
+        assert_eq!(rate, Some(DEFAULT_SAMPLE_FORMAT.rate()));
+        assert_eq!(bits, Some(DEFAULT_SAMPLE_FORMAT.bits()));
+        assert_eq!(channels, Some(DEFAULT_SAMPLE_FORMAT.channels()));
     }
 
     #[test]
@@ -131,6 +130,23 @@ mod tests {
         assert_eq!(CODEC_OGG, "ogg");
         assert_eq!(CODEC_F32LZ4, "f32lz4");
         assert_eq!(CODEC_F32LZ4_ENCRYPTED_ALIAS, "f32lz4e");
+    }
+
+    #[test]
+    fn protocol_and_default_identity_constants_are_stable() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        assert_eq!(CONTROL_PROTOCOL_VERSION, 1);
+        assert_eq!(DEFAULT_BUFFER_MS, 1000);
+        assert_eq!(DEFAULT_BIND_ADDRESS, "0.0.0.0");
+        assert_eq!(DEFAULT_MDNS_SERVICE_TYPE, "_snapcast._tcp.local.");
+        assert_eq!(DEFAULT_CLIENT_NAME, "Snapclient");
+        assert_eq!(DEFAULT_SERVER_NAME, "Snapserver");
+        assert_eq!(DEFAULT_ENCRYPTION_PSK, "snapcast-f32lz4e-default-psk-v1");
+    }
+
+    #[test]
+    fn encrypted_codec_alias_is_distinct_from_plain_codec() {
+        assert_ne!(CODEC_F32LZ4, CODEC_F32LZ4_ENCRYPTED_ALIAS);
     }
 
     #[cfg(feature = "custom-protocol")]

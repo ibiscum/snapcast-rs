@@ -3,7 +3,8 @@
 //! Sent by the client when connecting to the server. Contains client
 //! identification and optional authentication info as a JSON payload.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
+use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +63,22 @@ impl Hello {
         wire::read_json(r)
     }
 
+    /// Deserialize a Hello payload from a byte slice.
+    ///
+    /// Reads one length-prefixed JSON payload from the start of `bytes` and
+    /// ignores trailing bytes (for example contiguous following frames).
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, ProtoError> {
+        let mut cursor = io::Cursor::new(bytes);
+        Self::read_from(&mut cursor)
+    }
+
+    /// Serialize as length-prefixed JSON payload bytes.
+    pub fn to_wire_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+        let mut buf = Vec::with_capacity(self.wire_size() as usize);
+        wire::write_json(&mut buf, self)?;
+        Ok(buf)
+    }
+
     /// Serialize a Hello message to a writer.
     pub fn write_to<W: Write>(&self, w: &mut W) -> Result<(), ProtoError> {
         wire::write_json(w, self)
@@ -71,12 +88,20 @@ impl Hello {
     /// `#<instance>` appended for instances other than 1, like the C++ server's
     /// `Hello::getUniqueId()`. Several clients on one host (same MAC/host id) are
     /// told apart by their instance numbers.
-    pub fn unique_id(&self) -> String {
+    pub fn unique_id_cow(&self) -> Cow<'_, str> {
         if self.instance == 1 {
-            self.id.clone()
+            Cow::Borrowed(&self.id)
         } else {
-            format!("{}#{}", self.id, self.instance)
+            Cow::Owned(format!("{}#{}", self.id, self.instance))
         }
+    }
+
+    /// The id that identifies this client on a server: [`id`](Self::id), with
+    /// `#<instance>` appended for instances other than 1, like the C++ server's
+    /// `Hello::getUniqueId()`. Several clients on one host (same MAC/host id) are
+    /// told apart by their instance numbers.
+    pub fn unique_id(&self) -> String {
+        self.unique_id_cow().into_owned()
     }
 }
 
@@ -106,6 +131,25 @@ mod tests {
         assert_eq!(h.unique_id(), "00:11:22:33:44:55");
         h.instance = 2;
         assert_eq!(h.unique_id(), "00:11:22:33:44:55#2");
+    }
+
+    #[test]
+    fn unique_id_cow_borrows_for_default_instance() {
+        let h = sample_hello();
+        match h.unique_id_cow() {
+            Cow::Borrowed(v) => assert_eq!(v, "00:11:22:33:44:55"),
+            Cow::Owned(v) => panic!("expected borrowed value, got owned: {v}"),
+        }
+    }
+
+    #[test]
+    fn unique_id_cow_owns_for_non_default_instance() {
+        let mut h = sample_hello();
+        h.instance = 2;
+        match h.unique_id_cow() {
+            Cow::Owned(v) => assert_eq!(v, "00:11:22:33:44:55#2"),
+            Cow::Borrowed(v) => panic!("expected owned value, got borrowed: {v}"),
+        }
     }
 
     #[test]
@@ -183,6 +227,19 @@ mod tests {
     }
 
     #[test]
+    fn to_wire_bytes_matches_write_to_output() {
+        let mut hello = sample_hello();
+        hello.auth = Some(Auth {
+            scheme: "Basic".into(),
+            param: "dXNlcjpwYXNz".into(),
+        });
+        let mut via_write = Vec::new();
+        hello.write_to(&mut via_write).unwrap();
+        let via_bytes = hello.to_wire_bytes().unwrap();
+        assert_eq!(via_bytes, via_write);
+    }
+
+    #[test]
     fn truncated_wire_payload_is_io_error() {
         // Declared length 20, only 8 bytes available.
         let mut buf = Vec::new();
@@ -216,6 +273,39 @@ mod tests {
             Hello::read_from(&mut cursor),
             Err(ProtoError::Utf8(_))
         ));
+    }
+
+    #[test]
+    fn from_slice_accepts_trailing_bytes() {
+        let hello = sample_hello();
+        let mut buf = hello.to_wire_bytes().unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+        let decoded = Hello::from_slice(&buf).unwrap();
+        assert_eq!(decoded, hello);
+    }
+
+    #[test]
+    fn from_slice_short_input_is_io_error() {
+        for n in 0..4 {
+            let err = Hello::from_slice(&[0u8; 4][..n]).unwrap_err();
+            assert!(matches!(err, ProtoError::Io(_)), "n={n}, err={err:?}");
+        }
+    }
+
+    #[test]
+    fn read_from_consumes_only_declared_payload_and_leaves_trailing_bytes() {
+        let payload = br#"{"MAC":"aa:bb:cc:dd:ee:ff","HostName":"myhost","Version":"0.32.0","ClientName":"Snapclient","OS":"Linux","Arch":"x86_64","Instance":1,"ID":"aa:bb:cc:dd:ee:ff","SnapStreamProtocolVersion":2}"#;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(payload);
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+        let mut cursor = std::io::Cursor::new(buf);
+        let hello = Hello::read_from(&mut cursor).unwrap();
+        assert_eq!(hello.host_name, "myhost");
+        let mut trailing = [0u8; 2];
+        use std::io::Read as _;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing, [0xAA, 0xBB]);
     }
 
     #[test]

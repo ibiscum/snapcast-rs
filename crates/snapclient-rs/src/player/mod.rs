@@ -258,10 +258,22 @@ fn run_cpal(
             "Resampling audio"
         );
         let device_format = snapcast_proto::SampleFormat::new(device_rate, 32, config.channels);
+        #[cfg(feature = "adaptive-resampling")]
+        {
+            let output_frames = (device_rate / 50).max(2) as usize;
+            AdaptivePlaybackResampler::new(format, device_format, encoding, output_frames)?
+        }
+        #[cfg(not(feature = "adaptive-resampling"))]
+        {
         PlaybackResampler::new(format, device_format, encoding)?
+        }
     } else {
         None
     };
+    #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+    let mut drift_controller = resampler
+        .as_ref()
+        .map(|_| RatioPiController::new((device_rate / 50).max(2) as f64, 5));
 
     let stream_cb = Arc::clone(&stream);
     let tp_cb = Arc::clone(&time_provider);
@@ -349,6 +361,19 @@ fn run_cpal(
 
             // Apply software volume
             apply_software_volume(data, volume.gain());
+
+            #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+            if let (Some(ref mut r), Some(ref mut ctl)) =
+                (resampler.as_mut(), drift_controller.as_mut())
+            {
+                let measured_delay_frames =
+                    ((buffer_dac_usec.max(0) as f64) * f64::from(device_rate)) / 1_000_000.0;
+                if let Some(ratio) = ctl.update(measured_delay_frames) {
+                    if let Err(error) = r.set_ratio_relative(ratio, true) {
+                        tracing::warn!(ratio, error = %error, "Failed to apply adaptive ratio");
+                    }
+                }
+            }
         },
         |err| tracing::error!(error = %err, "Audio stream error"),
         None,
@@ -423,7 +448,7 @@ fn run_alsa(
             snapcast_proto::SampleFormat::new(device_rate, 32, device_channels as u16);
         #[cfg(feature = "adaptive-resampling")]
         {
-            AlsaAdaptiveResampler::new(format, device_format, encoding, period_frames)?
+            AdaptivePlaybackResampler::new(format, device_format, encoding, period_frames)?
         }
         #[cfg(not(feature = "adaptive-resampling"))]
         {
@@ -606,7 +631,7 @@ fn run_output(
     Ok(())
 }
 
-#[cfg(feature = "resampler")]
+#[cfg(all(feature = "resampler", not(feature = "adaptive-resampling")))]
 struct PlaybackResampler {
     inner: snapcast_client::resampler::Resampler,
     input: snapcast_proto::SampleFormat,
@@ -616,7 +641,7 @@ struct PlaybackResampler {
     pending_ticks: i64,
 }
 
-#[cfg(feature = "resampler")]
+#[cfg(all(feature = "resampler", not(feature = "adaptive-resampling")))]
 impl PlaybackResampler {
     fn new(
         input: snapcast_proto::SampleFormat,
@@ -686,15 +711,18 @@ impl PlaybackResampler {
 }
 
 #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
-struct AlsaAdaptiveResampler {
+struct AdaptivePlaybackResampler {
     inner: snapcast_client::resampler::AdaptiveResampler,
     input: snapcast_proto::SampleFormat,
     output_rate: u32,
     block: Vec<u8>,
+    offset: usize,
+    // Input not yet represented in output, in units of 1 / (input_rate * output_rate) seconds.
+    pending_ticks: i64,
 }
 
 #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
-impl AlsaAdaptiveResampler {
+impl AdaptivePlaybackResampler {
     fn new(
         input: snapcast_proto::SampleFormat,
         output: snapcast_proto::SampleFormat,
@@ -713,10 +741,13 @@ impl AlsaAdaptiveResampler {
                 input,
                 output_rate: output.rate(),
                 block: Vec::new(),
+                offset: 0,
+                pending_ticks: 0,
             }),
         )
     }
 
+    #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
     fn output_delay_frames(&self) -> usize {
         self.inner.output_delay()
     }
@@ -731,37 +762,38 @@ impl AlsaAdaptiveResampler {
         mut read_input: impl FnMut(&mut [u8], u32, i64),
     ) -> anyhow::Result<()> {
         let channels = usize::from(self.input.channels());
-        anyhow::ensure!(channels > 0, "resampler input has zero channels");
-        let out_frames = output.len() / channels;
-        anyhow::ensure!(
-            out_frames == self.inner.output_frames(),
-            "expected {} output frames, got {}",
-            self.inner.output_frames(),
-            out_frames
-        );
+        let in_rate = i64::from(self.input.rate());
+        let out_rate = i64::from(self.output_rate);
+        let delay = self.inner.output_delay() as i64;
+        let mut written = 0;
+        while written < output.len() {
+            if self.offset == self.block.len() {
+                let output_ahead = (written / channels) as i64 + delay;
+                let offset_ticks = output_ahead * in_rate + self.pending_ticks;
+                let offset_usec = (i128::from(offset_ticks) * 1_000_000
+                    / (i128::from(in_rate) * i128::from(out_rate)))
+                    as i64;
+                let input_frames = self.inner.input_frames() as u32;
+                self.block
+                    .resize(input_frames as usize * usize::from(self.input.frame_size()), 0);
+                read_input(&mut self.block, input_frames, offset_usec);
+                self.inner.process(&mut self.block)?;
+                self.offset = 0;
+                let produced = (self.block.len() / (channels * 4)) as i64;
+                self.pending_ticks += i64::from(input_frames) * out_rate - produced * in_rate;
+            }
 
-        let in_frames = self.inner.input_frames();
-        self.block
-            .resize(in_frames * usize::from(self.input.frame_size()), 0);
-        let offset_usec =
-            (self.inner.output_delay() as i64 * 1_000_000) / i64::from(self.output_rate);
-        read_input(&mut self.block, in_frames as u32, offset_usec);
-
-        self.inner.process(&mut self.block)?;
-        let needed_bytes = output.len() * 4;
-        anyhow::ensure!(
-            self.block.len() >= needed_bytes,
-            "resampler produced {} bytes, expected at least {needed_bytes}",
-            self.block.len()
-        );
-        for (dst, src) in output.iter_mut().zip(
-            self.block[..needed_bytes]
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .copied(),
-        ) {
-            *dst = f32::from_le_bytes(src);
+            let available = (self.block.len() - self.offset) / 4;
+            let count = available.min(output.len() - written);
+            let end = self.offset + count * 4;
+            for (dst, src) in output[written..written + count]
+                .iter_mut()
+                .zip(self.block[self.offset..end].as_chunks::<4>().0)
+            {
+                *dst = f32::from_le_bytes(*src);
+            }
+            self.offset = end;
+            written += count;
         }
         Ok(())
     }
@@ -1218,7 +1250,7 @@ mod tests {
         assert!(err.to_string().contains("ALSA backend is unavailable"));
     }
 
-    #[cfg(feature = "resampler")]
+    #[cfg(all(feature = "resampler", not(feature = "adaptive-resampling")))]
     #[test]
     fn playback_resampler_rejects_channel_mismatch_even_at_same_rate() {
         let input = snapcast_proto::SampleFormat::new(44_100, 16, 1);
@@ -1243,7 +1275,7 @@ mod tests {
         assert_eq!(ratio, 1.0 + RatioPiController::MAX_RELATIVE_DELTA);
     }
 
-    #[cfg(feature = "resampler")]
+    #[cfg(all(feature = "resampler", not(feature = "adaptive-resampling")))]
     #[test]
     fn variable_callbacks_preserve_ordered_resampler_output() {
         use snapcast_client::resampler::Resampler;

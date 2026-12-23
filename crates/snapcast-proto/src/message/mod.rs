@@ -111,8 +111,9 @@ mod tests {
     }
 
     #[test]
-    fn unknown_message_type_returns_unknown() {
+    fn message_type_mapping_respects_feature_gate() {
         assert_eq!(MessageType::from_u16(6), MessageType::StreamTags);
+        assert_eq!(MessageType::from_u16(8), MessageType::Error);
         #[cfg(not(feature = "custom-protocol"))]
         {
             assert_eq!(MessageType::from_u16(9), MessageType::Unknown(9));
@@ -158,7 +159,7 @@ mod tests {
 
 /// Custom message for application-defined protocol extensions (type 9+).
 #[cfg(feature = "custom-protocol")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomMessage {
     /// Message type ID (typically 9+; values 0..=8 are reserved by core protocol).
     pub type_id: u16,
@@ -189,6 +190,13 @@ mod custom_tests {
     fn custom_message_new_sets_fields() {
         let msg = CustomMessage::new(42, b"hello".to_vec());
         assert_eq!(msg.type_id, 42);
+        assert_eq!(msg.payload, b"hello");
+    }
+
+    #[test]
+    fn custom_message_new_accepts_boundary_type_id_9() {
+        let msg = CustomMessage::new(9, b"hello".to_vec());
+        assert_eq!(msg.type_id, 9);
         assert_eq!(msg.payload, b"hello");
     }
 

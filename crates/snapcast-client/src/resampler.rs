@@ -34,6 +34,10 @@ enum DecodeMode {
     F32,
 }
 
+const I16_SCALE_F64: f64 = 1.0 / i16::MAX as f64;
+const I24_IN_LE32_SCALE_F64: f64 = 1.0 / snapcast_proto::PCM_24BIT_MAX as f64;
+const I32_SCALE_F64: f64 = 1.0 / i32::MAX as f64;
+
 /// Adaptive output-driven resampler for device-clocked playback loops.
 ///
 /// Uses rubato's asynchronous sinc resampler in `FixedAsync::Output` mode so
@@ -135,7 +139,6 @@ impl Resampler {
         }
         decode_interleaved_samples(
             &data[..in_samples * sample_size],
-            sample_size,
             mode,
             &mut self.input_scratch[..in_samples],
         );
@@ -271,7 +274,6 @@ impl AdaptiveResampler {
         }
         decode_interleaved_samples(
             &data[..in_samples * sample_size],
-            sample_size,
             mode,
             &mut self.input_scratch[..in_samples],
         );
@@ -321,37 +323,46 @@ fn decode_mode(in_encoding: SampleEncoding, bits: u16, sample_size: usize) -> De
 }
 
 #[inline]
-fn decode_interleaved_samples(input: &[u8], sample_size: usize, mode: DecodeMode, out: &mut [f64]) {
-    for (dst, sample_bytes) in out.iter_mut().zip(input.chunks_exact(sample_size)) {
-        *dst = match mode {
-            DecodeMode::I16 => {
-                i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f64 / i16::MAX as f64
+fn decode_interleaved_samples(input: &[u8], mode: DecodeMode, out: &mut [f64]) {
+    match mode {
+        DecodeMode::I16 => {
+            for (dst, sample_bytes) in out.iter_mut().zip(input.chunks_exact(2)) {
+                *dst = i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f64 * I16_SCALE_F64;
             }
-            DecodeMode::I24InLe32 => {
+        }
+        DecodeMode::I24InLe32 => {
+            for (dst, sample_bytes) in out.iter_mut().zip(input.chunks_exact(4)) {
                 let sign = if (sample_bytes[2] & 0x80) != 0 {
                     0xFF
                 } else {
                     0x00
                 };
-                i32::from_le_bytes([sample_bytes[0], sample_bytes[1], sample_bytes[2], sign]) as f64
-                    / snapcast_proto::PCM_24BIT_MAX as f64
+                *dst = i32::from_le_bytes([sample_bytes[0], sample_bytes[1], sample_bytes[2], sign])
+                    as f64
+                    * I24_IN_LE32_SCALE_F64;
             }
-            DecodeMode::I32 => {
-                i32::from_le_bytes([
+        }
+        DecodeMode::I32 => {
+            for (dst, sample_bytes) in out.iter_mut().zip(input.chunks_exact(4)) {
+                *dst = i32::from_le_bytes([
                     sample_bytes[0],
                     sample_bytes[1],
                     sample_bytes[2],
                     sample_bytes[3],
                 ]) as f64
-                    / i32::MAX as f64
+                    * I32_SCALE_F64;
             }
-            DecodeMode::F32 => f32::from_le_bytes([
-                sample_bytes[0],
-                sample_bytes[1],
-                sample_bytes[2],
-                sample_bytes[3],
-            ]) as f64,
-        };
+        }
+        DecodeMode::F32 => {
+            for (dst, sample_bytes) in out.iter_mut().zip(input.chunks_exact(4)) {
+                *dst = f32::from_le_bytes([
+                    sample_bytes[0],
+                    sample_bytes[1],
+                    sample_bytes[2],
+                    sample_bytes[3],
+                ]) as f64;
+            }
+        }
     }
 }
 
@@ -427,7 +438,9 @@ impl SpscResamplerBridge {
         while self.input_consumer.slots() >= self.input_block_bytes
             && self.output_producer.slots() >= self.output_block_bytes_cap
         {
-            self.process_block.resize(self.input_block_bytes, 0);
+            if self.process_block.len() != self.input_block_bytes {
+                self.process_block.resize(self.input_block_bytes, 0);
+            }
             self.input_consumer
                 .pop_entire_slice(&mut self.process_block)
                 .map_err(|e| anyhow::anyhow!("input ring pop failed: {e}"))?;

@@ -2,7 +2,7 @@
 //!
 //! Sent from server to client. Contains buffer size, latency, volume, and mute state.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +35,22 @@ impl ServerSettings {
     /// Deserialize server settings from a reader.
     pub fn read_from<R: Read>(r: &mut R) -> Result<Self, ProtoError> {
         wire::read_json(r)
+    }
+
+    /// Deserialize server settings from a byte slice.
+    ///
+    /// Reads one length-prefixed JSON payload from the start of `bytes` and
+    /// ignores trailing bytes (for example contiguous following frames).
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, ProtoError> {
+        let mut cursor = io::Cursor::new(bytes);
+        Self::read_from(&mut cursor)
+    }
+
+    /// Serialize as length-prefixed JSON payload bytes.
+    pub fn to_wire_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+        let mut buf = Vec::with_capacity(self.wire_size() as usize);
+        wire::write_json(&mut buf, self)?;
+        Ok(buf)
     }
 
     /// Serialize server settings to a writer.
@@ -102,6 +118,20 @@ mod tests {
     }
 
     #[test]
+    fn to_wire_bytes_matches_write_to_output() {
+        let ss = ServerSettings {
+            buffer_ms: 250,
+            latency: 15,
+            volume: 42,
+            muted: true,
+        };
+        let mut via_write = Vec::new();
+        ss.write_to(&mut via_write).unwrap();
+        let via_bytes = ss.to_wire_bytes().unwrap();
+        assert_eq!(via_bytes, via_write);
+    }
+
+    #[test]
     fn read_from_truncated_json_payload_errors() {
         // Declared length is 12 bytes, payload provides only 7 bytes.
         let mut buf = Vec::new();
@@ -148,6 +178,44 @@ mod tests {
             ServerSettings::read_from(&mut cursor),
             Err(ProtoError::Utf8(_))
         ));
+    }
+
+    #[test]
+    fn from_slice_accepts_trailing_bytes() {
+        let ss = ServerSettings {
+            buffer_ms: 1000,
+            latency: 0,
+            volume: 100,
+            muted: false,
+        };
+        let mut buf = ss.to_wire_bytes().unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+        let decoded = ServerSettings::from_slice(&buf).unwrap();
+        assert_eq!(decoded, ss);
+    }
+
+    #[test]
+    fn from_slice_short_input_is_io_error() {
+        for n in 0..4 {
+            let err = ServerSettings::from_slice(&[0u8; 4][..n]).unwrap_err();
+            assert!(matches!(err, ProtoError::Io(_)), "n={n}, err={err:?}");
+        }
+    }
+
+    #[test]
+    fn read_from_consumes_only_declared_payload_and_leaves_trailing_bytes() {
+        let payload = br#"{"bufferMs":1000,"latency":0,"muted":false,"volume":100}"#;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(payload);
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+        let mut cursor = std::io::Cursor::new(buf);
+        let settings = ServerSettings::read_from(&mut cursor).unwrap();
+        assert_eq!(settings.buffer_ms, 1000);
+        let mut trailing = [0u8; 2];
+        use std::io::Read as _;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing, [0xAA, 0xBB]);
     }
 
     #[test]

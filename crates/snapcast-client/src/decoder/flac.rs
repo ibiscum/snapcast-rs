@@ -8,7 +8,6 @@ use flac_codec::byteorder::LittleEndian;
 use flac_codec::decode::FlacByteReader;
 use snapcast_proto::SampleFormat;
 use snapcast_proto::message::codec_header::CodecHeader;
-use std::borrow::Cow;
 use std::io::{Cursor, Read};
 
 use crate::decoder::Decoder;
@@ -68,56 +67,50 @@ fn parse_streaminfo(payload: &[u8]) -> Result<SampleFormat> {
     ))
 }
 
-fn sample_i32_to_f32(sample: i32, bits_per_sample: u32) -> Result<f32> {
+fn sample_scale(bits_per_sample: u32) -> Result<f32> {
     if bits_per_sample == 0 || bits_per_sample > 32 {
         bail!("invalid bits_per_sample in FLAC frame: {bits_per_sample}");
     }
 
     if bits_per_sample == 32 {
-        return Ok(sample as f32 / i32::MAX as f32);
+        return Ok(1.0 / i32::MAX as f32);
     }
 
     let denom = ((1_i64 << (bits_per_sample - 1)) - 1) as f32;
-    Ok(sample as f32 / denom)
+    Ok(1.0 / denom)
 }
 
 fn pcm_to_f32_into(pcm: &[u8], bits_per_sample: u32, out: &mut Vec<u8>) -> Result<()> {
-    if bits_per_sample == 0 || bits_per_sample > 32 {
-        bail!("invalid bits_per_sample in FLAC stream: {bits_per_sample}");
-    }
-
+    let scale = sample_scale(bits_per_sample)
+        .map_err(|_| anyhow::anyhow!("invalid bits_per_sample in FLAC stream: {bits_per_sample}"))?;
     let bytes_per_sample = bits_per_sample.div_ceil(8) as usize;
-    if bytes_per_sample == 0 {
-        bail!("invalid bytes_per_sample: 0");
-    }
-
-    out.clear();
-    out.reserve((pcm.len() / bytes_per_sample) * 4);
+    let sample_count = pcm.len() / bytes_per_sample;
+    out.resize(sample_count * 4, 0);
     match bytes_per_sample {
         2 => {
-            for sample in pcm.chunks_exact(2) {
+            for (sample, out_sample) in pcm.chunks_exact(2).zip(out.chunks_exact_mut(4)) {
                 let value = i16::from_le_bytes([sample[0], sample[1]]) as i32;
-                let f = sample_i32_to_f32(value, bits_per_sample)?;
-                out.extend_from_slice(&f.to_le_bytes());
+                out_sample.copy_from_slice(&((value as f32) * scale).to_le_bytes());
             }
         }
         3 => {
-            for sample in pcm.chunks_exact(3) {
+            for (sample, out_sample) in pcm.chunks_exact(3).zip(out.chunks_exact_mut(4)) {
                 let sign = if (sample[2] & 0x80) != 0 { 0xFF } else { 0x00 };
                 let value = i32::from_le_bytes([sample[0], sample[1], sample[2], sign]);
-                let f = sample_i32_to_f32(value, bits_per_sample)?;
-                out.extend_from_slice(&f.to_le_bytes());
+                out_sample.copy_from_slice(&((value as f32) * scale).to_le_bytes());
             }
         }
         4 => {
-            for sample in pcm.chunks_exact(4) {
+            for (sample, out_sample) in pcm.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
                 let value = i32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
-                let f = sample_i32_to_f32(value, bits_per_sample)?;
-                out.extend_from_slice(&f.to_le_bytes());
+                out_sample.copy_from_slice(&((value as f32) * scale).to_le_bytes());
             }
         }
         _ => {
-            for sample in pcm.chunks_exact(bytes_per_sample) {
+            for (sample, out_sample) in pcm
+                .chunks_exact(bytes_per_sample)
+                .zip(out.chunks_exact_mut(4))
+            {
                 let mut value = 0i32;
                 for (i, &b) in sample.iter().enumerate() {
                     value |= (b as i32) << (8 * i);
@@ -126,8 +119,7 @@ fn pcm_to_f32_into(pcm: &[u8], bits_per_sample: u32, out: &mut Vec<u8>) -> Resul
                 if storage_bits < 32 && (value & (1 << (storage_bits - 1))) != 0 {
                     value |= !((1 << storage_bits) - 1);
                 }
-                let f = sample_i32_to_f32(value, bits_per_sample)?;
-                out.extend_from_slice(&f.to_le_bytes());
+                out_sample.copy_from_slice(&((value as f32) * scale).to_le_bytes());
             }
         }
     }
@@ -176,8 +168,8 @@ impl Decoder for FlacDecoder {
 
         tracing::trace!(codec = "flac", input_bytes = data.len(), "decode");
 
-        let input: Cow<'_, [u8]> = if data.starts_with(b"fLaC") {
-            Cow::Borrowed(data.as_slice())
+        let input: &[u8] = if data.starts_with(b"fLaC") {
+            data.as_slice()
         } else {
             self.decode_input_scratch.clear();
             self.decode_input_scratch
@@ -185,9 +177,9 @@ impl Decoder for FlacDecoder {
             self.decode_input_scratch
                 .extend_from_slice(&self.source_header);
             self.decode_input_scratch.extend_from_slice(data);
-            Cow::Borrowed(self.decode_input_scratch.as_slice())
+            self.decode_input_scratch.as_slice()
         };
-        let cursor = Cursor::new(input.as_ref());
+        let cursor = Cursor::new(input);
         let mut reader = match FlacByteReader::<_, LittleEndian>::new(cursor) {
             Ok(reader) => reader,
             Err(error) => {
@@ -427,6 +419,31 @@ mod tests {
         let original = data.clone();
         assert!(!dec.decode(&mut data).unwrap());
         assert_eq!(data, original);
+    }
+
+    #[test]
+    fn pcm_to_f32_into_overwrites_existing_output_and_uses_exact_length() {
+        let pcm = [0i16.to_le_bytes(), i16::MAX.to_le_bytes()].concat();
+        let mut out = vec![0xAA; 64];
+        pcm_to_f32_into(&pcm, 16, &mut out).unwrap();
+        assert_eq!(out.len(), 8);
+        let f = bytes_to_f32(&out);
+        assert_eq!(f.len(), 2);
+        assert!((f[0] - 0.0).abs() < 1e-6);
+        assert!((f[1] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pcm_to_f32_into_ignores_trailing_partial_sample_bytes() {
+        let mut pcm = [0i16.to_le_bytes(), i16::MAX.to_le_bytes()].concat();
+        pcm.push(0x7F);
+        let mut out = Vec::new();
+        pcm_to_f32_into(&pcm, 16, &mut out).unwrap();
+        assert_eq!(out.len(), 8);
+        let f = bytes_to_f32(&out);
+        assert_eq!(f.len(), 2);
+        assert!((f[0] - 0.0).abs() < 1e-6);
+        assert!((f[1] - 1.0).abs() < 1e-6);
     }
 
     #[test]

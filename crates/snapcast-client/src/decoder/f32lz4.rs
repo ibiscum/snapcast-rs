@@ -29,6 +29,9 @@ fn valid_decoded_size(bytes: usize, frame_size: usize) -> bool {
 pub struct F32Lz4Decoder {
     sample_format: SampleFormat,
     header_configured: bool,
+    decode_scratch: Vec<u8>,
+    #[cfg(feature = "encryption")]
+    decrypt_scratch: Vec<u8>,
     #[cfg(feature = "encryption")]
     decryptor: Option<crate::crypto::ChunkDecryptor>,
     #[cfg(feature = "encryption")]
@@ -94,14 +97,10 @@ impl Decoder for F32Lz4Decoder {
         }
 
         #[cfg(feature = "encryption")]
-        let decrypted;
         #[cfg(feature = "encryption")]
         let compressed = if let Some(ref dec) = self.decryptor {
-            match dec.decrypt(data) {
-                Ok(bytes) => {
-                    decrypted = bytes;
-                    decrypted.as_slice()
-                }
+            match dec.decrypt_into(data, &mut self.decrypt_scratch) {
+                Ok(()) => self.decrypt_scratch.as_slice(),
                 Err(e) => {
                     tracing::warn!(error = %e, "F32LZ4 decryption failed");
                     return Ok(false);
@@ -123,15 +122,16 @@ impl Decoder for F32Lz4Decoder {
             tracing::warn!(declared, frame_size, "invalid F32LZ4 decoded chunk size");
             return Ok(false);
         }
-        let mut decompressed = vec![0; declared];
-        match lz4_flex::block::decompress_into(block, &mut decompressed) {
+        self.decode_scratch.resize(declared, 0);
+        match lz4_flex::block::decompress_into(block, &mut self.decode_scratch) {
             Ok(actual) if actual == declared => {
                 tracing::trace!(
                     compressed = data.len(),
-                    decompressed = decompressed.len(),
+                    decompressed = self.decode_scratch.len(),
                     "F32LZ4 decoded"
                 );
-                *data = decompressed;
+                data.clear();
+                data.extend_from_slice(&self.decode_scratch);
                 Ok(true)
             }
             Ok(actual) => {
@@ -156,6 +156,8 @@ pub fn create(encryption_psk: Option<&str>) -> F32Lz4Decoder {
     F32Lz4Decoder {
         sample_format: SampleFormat::default(),
         header_configured: false,
+        decode_scratch: Vec::new(),
+        decrypt_scratch: Vec::new(),
         decryptor: None,
         encryption_psk: encryption_psk.map(String::from),
     }
@@ -167,6 +169,7 @@ pub fn create() -> F32Lz4Decoder {
     F32Lz4Decoder {
         sample_format: SampleFormat::default(),
         header_configured: false,
+        decode_scratch: Vec::new(),
     }
 }
 
@@ -413,5 +416,26 @@ mod tests {
         #[cfg(not(feature = "encryption"))]
         let dec = create();
         assert_eq!(dec.output_encoding(), SampleEncoding::Float32);
+    }
+
+    #[test]
+    fn decode_reuses_scratch_capacity_across_chunk_sizes() {
+        let mut dec = plain_decoder();
+        dec.set_header(&mk_header(valid_header_payload(48000, 2, 32)))
+            .unwrap();
+
+        let large_samples = vec![0.5f32.to_le_bytes(); 512].concat();
+        let mut large = lz4_flex::compress_prepend_size(&large_samples);
+        assert!(dec.decode(&mut large).unwrap());
+        assert_eq!(large, large_samples);
+        let scratch_capacity_after_large = dec.decode_scratch.capacity();
+        assert!(scratch_capacity_after_large >= dec.decode_scratch.len());
+
+        let small_samples = vec![(-0.25f32).to_le_bytes(); 8].concat();
+        let mut small = lz4_flex::compress_prepend_size(&small_samples);
+        assert!(dec.decode(&mut small).unwrap());
+        assert_eq!(small, small_samples);
+        assert_eq!(dec.decode_scratch.len(), small_samples.len());
+        assert!(dec.decode_scratch.capacity() >= scratch_capacity_after_large);
     }
 }

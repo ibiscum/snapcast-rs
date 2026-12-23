@@ -20,13 +20,26 @@ use proptest::prelude::*;
 use snapcast_client::decoder::{Decoder, PcmDecoder};
 use snapcast_proto::message::codec_header::CodecHeader;
 
+fn arb_len() -> impl Strategy<Value = usize> {
+    let boundaries = prop::sample::select(vec![
+        0usize, 1, 3, 4, 7, 8, 11, 12, 15, 16, 18, 19, 26, 27, 28, 33, 34, 41, 42, 255, 256,
+        1023, 1024, 2047,
+    ]);
+    prop_oneof![
+        6 => 0..=256usize,
+        3 => 257..=1024usize,
+        1 => 1025..=2048usize,
+        4 => boundaries,
+    ]
+}
+
 /// Arbitrary codec-header payload bytes.
 ///
-/// Length spans empty up to a few KB — large enough to exceed every parser's minimum
-/// header size and to hit multi-chunk / multi-segment walking paths, but capped so the
-/// suite stays fast and never OOMs. `any::<u8>()` gives fully arbitrary bytes (garbage).
+/// Length spans empty to 2 KiB with weighted buckets plus parser-relevant boundaries.
+/// This keeps runs fast while preserving deep parser coverage around magic/length edges.
+/// `any::<u8>()` gives fully arbitrary bytes (garbage).
 fn arb_payload() -> impl Strategy<Value = Vec<u8>> {
-    prop::collection::vec(any::<u8>(), 0..4096)
+    arb_len().prop_flat_map(|len| prop::collection::vec(any::<u8>(), len))
 }
 
 /// A payload that starts with a codec's magic prefix, then arbitrary bytes.
@@ -37,7 +50,7 @@ fn arb_payload() -> impl Strategy<Value = Vec<u8>> {
 /// valid prefix forces proptest past the magic gate and fuzzes the code that actually
 /// does index math on attacker-controlled lengths/counts.
 fn arb_payload_with_prefix(prefix: &'static [u8]) -> impl Strategy<Value = Vec<u8>> {
-    prop::collection::vec(any::<u8>(), 0..4096).prop_map(move |mut rest| {
+    arb_payload().prop_map(move |mut rest| {
         let mut v = Vec::with_capacity(prefix.len() + rest.len());
         v.extend_from_slice(prefix);
         v.append(&mut rest);

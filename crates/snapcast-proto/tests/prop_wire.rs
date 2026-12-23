@@ -71,6 +71,15 @@ fn arb_base_message() -> impl Strategy<Value = BaseMessage> {
         )
 }
 
+macro_rules! prop_assert_payload_variant_eq {
+    ($out:expr, $variant:path, $expected:expr, $label:literal) => {
+        match $out {
+            $variant(value) => prop_assert_eq!(value, $expected),
+            other => prop_assert!(false, concat!("expected ", $label, ", got {:?}"), other),
+        }
+    };
+}
+
 proptest! {
     // -----------------------------------------------------------------------
     // (1) NO-PANIC: BaseMessage::read_from over arbitrary bytes.
@@ -139,6 +148,38 @@ proptest! {
         base.size = declared_size;
         let _ = factory::deserialize(base, &payload);
         // Reaching here without panic/hang/OOM is the property.
+    }
+
+    /// Header-declared payload size must match the supplied payload bytes.
+    #[test]
+    fn prop_factory_deserialize_reports_payload_size_mismatch(
+        base in arb_base_message(),
+        payload in prop::collection::vec(any::<u8>(), 0..4096),
+    ) {
+        prop_assume!(base.size as usize != payload.len());
+        let declared_size = base.size;
+
+        match factory::deserialize(base.clone(), &payload) {
+            Err(ProtoError::PayloadSizeMismatch { declared, actual }) => {
+                prop_assert_eq!(declared, declared_size);
+                prop_assert_eq!(actual, payload.len());
+            }
+            other => prop_assert!(
+                false,
+                "expected PayloadSizeMismatch, got {other:?}"
+            ),
+        }
+
+        match factory::deserialize_strict(base, &payload) {
+            Err(ProtoError::PayloadSizeMismatch { declared, actual }) => {
+                prop_assert_eq!(declared, declared_size);
+                prop_assert_eq!(actual, payload.len());
+            }
+            other => prop_assert!(
+                false,
+                "expected PayloadSizeMismatch (strict), got {other:?}"
+            ),
+        }
     }
 
     /// Focused guard check: build a *well-formed* frame prefix for a
@@ -324,10 +365,12 @@ proptest! {
 
         let payload_bytes = &frame[BaseMessage::HEADER_SIZE..];
         let typed = factory::deserialize(decoded_base, payload_bytes).expect("deserialize payload");
-        match typed.payload {
-            MessagePayload::Time(t) => prop_assert_eq!(t.latency, latency),
-            other => prop_assert!(false, "expected Time payload, got {other:?}"),
-        }
+        prop_assert_payload_variant_eq!(
+            typed.payload,
+            MessagePayload::Time,
+            Time { latency },
+            "Time payload"
+        );
     }
 
     /// A `CodecHeader` frame round-trips through serialize/deserialize with the
@@ -362,13 +405,15 @@ proptest! {
         let payload_slice = &frame[BaseMessage::HEADER_SIZE..];
         let typed =
             factory::deserialize(decoded_base, payload_slice).expect("deserialize codec header");
-        match typed.payload {
-            MessagePayload::CodecHeader(c) => {
-                prop_assert_eq!(c.codec, codec);
-                prop_assert_eq!(c.payload, payload_bytes);
-            }
-            other => prop_assert!(false, "expected CodecHeader payload, got {other:?}"),
-        }
+        prop_assert_payload_variant_eq!(
+            typed.payload,
+            MessagePayload::CodecHeader,
+            CodecHeader {
+                codec,
+                payload: payload_bytes,
+            },
+            "CodecHeader payload"
+        );
     }
 
     /// An `Error` frame round-trips with all three fields preserved.
@@ -394,14 +439,16 @@ proptest! {
         let decoded_base = BaseMessage::read_from(&mut cursor).expect("read header");
         let payload_slice = &frame[BaseMessage::HEADER_SIZE..];
         let typed = factory::deserialize(decoded_base, payload_slice).expect("deserialize error");
-        match typed.payload {
-            MessagePayload::Error(e) => {
-                prop_assert_eq!(e.code, code);
-                prop_assert_eq!(e.error, error);
-                prop_assert_eq!(e.message, message);
-            }
-            other => prop_assert!(false, "expected Error payload, got {other:?}"),
-        }
+        prop_assert_payload_variant_eq!(
+            typed.payload,
+            MessagePayload::Error,
+            ErrorMsg {
+                code,
+                error,
+                message,
+            },
+            "Error payload"
+        );
     }
 
     /// A `WireChunk` frame round-trips with timestamp and payload preserved.
@@ -427,12 +474,14 @@ proptest! {
         let payload_slice = &frame[BaseMessage::HEADER_SIZE..];
         let typed =
             factory::deserialize(decoded_base, payload_slice).expect("deserialize wire chunk");
-        match typed.payload {
-            MessagePayload::WireChunk(w) => {
-                prop_assert_eq!(w.timestamp, timestamp);
-                prop_assert_eq!(w.payload, payload_bytes);
-            }
-            other => prop_assert!(false, "expected WireChunk payload, got {other:?}"),
-        }
+        prop_assert_payload_variant_eq!(
+            typed.payload,
+            MessagePayload::WireChunk,
+            WireChunk {
+                timestamp,
+                payload: payload_bytes,
+            },
+            "WireChunk payload"
+        );
     }
 }

@@ -115,9 +115,6 @@ impl Cli {
 
     /// Parse CLI args and build a [`ClientSettings`].
     pub fn into_settings(self) -> Result<ClientSettings> {
-        let legacy_host = self.host.clone();
-        let legacy_port = self.port;
-
         let player_name = normalized_player_name(&self.player)?;
         anyhow::ensure!(
             self.sampleformat.is_none(),
@@ -132,14 +129,14 @@ impl Cli {
         let mut server = match self.url.as_deref() {
             Some(url) => parse_url(url)?,
             None => {
-                if legacy_host.is_some() || legacy_port.is_some() {
+                if self.host.is_some() || self.port.is_some() {
                     let mut server = ServerSettings {
                         scheme: snapcast_proto::SCHEME_TCP.to_string(),
                         host: String::new(),
                         port: snapcast_proto::DEFAULT_STREAM_PORT,
                         ..ServerSettings::default()
                     };
-                    server.host = match legacy_host {
+                    server.host = match self.host.as_deref() {
                         Some(host) => {
                             let trimmed = host.trim();
                             anyhow::ensure!(!trimmed.is_empty(), "--host must not be empty");
@@ -162,7 +159,7 @@ impl Cli {
                             }
                         }
                     };
-                    if let Some(port) = legacy_port {
+                    if let Some(port) = self.port {
                         server.port = port;
                     }
                     server
@@ -212,17 +209,17 @@ impl Cli {
         }
 
         // Mixer
-        let (mixer_mode_str, mixer_param) = self
-            .mixer
+        let mixer = self.mixer.trim();
+        let (mixer_mode_str, mixer_param) = mixer
             .split_once(':')
-            .map(|(m, p)| (m, p.to_string()))
-            .unwrap_or((&self.mixer, String::new()));
-        let mixer_mode = match mixer_mode_str {
+            .map(|(m, p)| (m.trim(), p.trim().to_string()))
+            .unwrap_or((mixer, String::new()));
+        let mixer_mode = match mixer_mode_str.to_ascii_lowercase().as_str() {
             "software" => MixerMode::Software,
             "hardware" => MixerMode::Hardware,
             "script" => MixerMode::Script,
             "none" => MixerMode::None,
-            other => bail!("unknown mixer mode: {other}"),
+            _ => bail!("unknown mixer mode: {mixer_mode_str}"),
         };
 
         #[cfg(unix)]
@@ -314,6 +311,8 @@ fn compile_time_options() -> Vec<&'static str> {
     options.push("feature=tls");
     #[cfg(feature = "resampler")]
     options.push("feature=resampler");
+    #[cfg(feature = "adaptive-resampling")]
+    options.push("feature=adaptive-resampling");
     #[cfg(feature = "custom-protocol")]
     options.push("feature=custom-protocol");
     #[cfg(feature = "encryption")]
@@ -685,6 +684,42 @@ mod tests {
         let s = cli.into_settings().unwrap();
         assert_eq!(s.player.mixer.mode, MixerMode::Hardware);
         assert_eq!(s.player.mixer.parameter, "hw:0");
+    }
+
+    #[test]
+    fn cli_into_settings_mixer_mode_names_are_case_insensitive() {
+        let cases = [
+            ("SOFTWARE", MixerMode::Software, ""),
+            ("HaRdWaRe:Master", MixerMode::Hardware, "Master"),
+            ("ScRiPt:/bin/echo", MixerMode::Script, "/bin/echo"),
+            ("NoNe", MixerMode::None, ""),
+        ];
+        for (mixer, mode, parameter) in cases {
+            let cli =
+                Cli::parse_from(["snapclient-rs", "--mixer", mixer, "tcp://localhost:1704"]);
+            let settings = cli.into_settings().unwrap();
+            assert_eq!(settings.player.mixer.mode, mode, "{mixer}");
+            assert_eq!(settings.player.mixer.parameter, parameter, "{mixer}");
+        }
+    }
+
+    #[test]
+    fn cli_into_settings_mixer_tolerates_whitespace_around_mode_and_parameter() {
+        let cli = Cli::parse_from([
+            "snapclient-rs",
+            "--mixer",
+            "  HaRdWaRe :  Master  ",
+            "tcp://localhost:1704",
+        ]);
+        let settings = cli.into_settings().unwrap();
+        assert_eq!(settings.player.mixer.mode, MixerMode::Hardware);
+        assert_eq!(settings.player.mixer.parameter, "Master");
+    }
+
+    #[cfg(feature = "adaptive-resampling")]
+    #[test]
+    fn compile_time_options_include_adaptive_resampling_when_enabled() {
+        assert!(compile_time_options().contains(&"feature=adaptive-resampling"));
     }
 
     #[test]

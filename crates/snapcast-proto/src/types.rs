@@ -19,16 +19,19 @@ impl Timeval {
     /// Create from microseconds on a shared time timeline.
     ///
     /// The input may be wall-clock or monotonic, depending on caller context.
+    #[inline]
     pub fn from_usec(usec: i64) -> Self {
         Self::from_parts_i64(usec.div_euclid(1_000_000), usec.rem_euclid(1_000_000))
     }
 
     /// Convert to total microseconds on the same timeline.
+    #[inline]
     pub fn to_usec(self) -> i64 {
-        self.sec as i64 * 1_000_000 + self.usec as i64
+        i64::from(self.sec) * 1_000_000 + i64::from(self.usec)
     }
 
     /// Read a Timeval (8 bytes, little-endian) from a reader.
+    #[inline]
     pub fn read_from<R: Read>(r: &mut R) -> io::Result<Self> {
         Ok(Self {
             sec: r.read_i32::<LittleEndian>()?,
@@ -37,6 +40,7 @@ impl Timeval {
     }
 
     /// Write a Timeval (8 bytes, little-endian) to a writer.
+    #[inline]
     pub fn write_to<W: Write>(&self, w: &mut W) -> io::Result<()> {
         w.write_i32::<LittleEndian>(self.sec)?;
         w.write_i32::<LittleEndian>(self.usec)?;
@@ -176,6 +180,23 @@ mod tests {
     }
 
     #[test]
+    fn read_from_consumes_only_timeval_and_leaves_trailing_bytes() {
+        let tv = Timeval { sec: 7, usec: 11 };
+        let mut buf = Vec::new();
+        tv.write_to(&mut buf).unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+
+        let mut cursor = io::Cursor::new(buf);
+        let decoded = Timeval::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, tv);
+
+        let mut trailing = [0u8; 2];
+        use std::io::Read as _;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing, [0xAA, 0xBB]);
+    }
+
+    #[test]
     fn timeval_known_bytes() {
         // sec=1000 (0x000003E8), usec=500000 (0x0007A120), little-endian
         let expected: [u8; 8] = [0xE8, 0x03, 0x00, 0x00, 0x20, 0xA1, 0x07, 0x00];
@@ -216,6 +237,32 @@ mod tests {
         for v in values {
             assert_eq!(Timeval::from_usec(v).to_usec(), v);
         }
+    }
+
+    #[test]
+    fn from_usec_accepts_i32_second_boundaries() {
+        let max_ok = i64::from(i32::MAX) * 1_000_000 + 999_999;
+        let min_ok = i64::from(i32::MIN) * 1_000_000;
+
+        let tv_max = Timeval::from_usec(max_ok);
+        assert_eq!(
+            tv_max,
+            Timeval {
+                sec: i32::MAX,
+                usec: 999_999
+            }
+        );
+        assert_eq!(tv_max.to_usec(), max_ok);
+
+        let tv_min = Timeval::from_usec(min_ok);
+        assert_eq!(
+            tv_min,
+            Timeval {
+                sec: i32::MIN,
+                usec: 0
+            }
+        );
+        assert_eq!(tv_min.to_usec(), min_ok);
     }
 
     #[test]

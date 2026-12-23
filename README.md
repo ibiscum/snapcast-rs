@@ -539,6 +539,8 @@ CLI options and source URI reference: [docs/cli-reference.md](docs/cli-reference
 
 Systemd deployment and troubleshooting: [docs/snapcast-systemd-user-service.md](docs/snapcast-systemd-user-service.md)
 
+Setup/build/audio troubleshooting: [docs/setup-troubleshooting.md](docs/setup-troubleshooting.md)
+
 Raspberry Pi source-build guide for `snapclient-rs`: [docs/install-snapclient-raspberry-pi.md](docs/install-snapclient-raspberry-pi.md)
 
 Client feature comparison with upstream Snapcast: [docs/client-parity.md](docs/client-parity.md)
@@ -551,6 +553,7 @@ Generate locally: `cargo doc --open --no-deps`
 cargo build --release                                    # default: flac
 cargo build --release --features f32lz4                  # + f32lz4 (pure Rust)
 cargo build --release --no-default-features --features f32lz4  # pure Rust, no C deps
+RUSTFLAGS="-C target-cpu=native" cargo build -j 1 -p snapclient-rs --features resampler --release # building snapclient with adaptive resampling and CPU native code
 ```
 
 PCM, **FLAC**, and f32lz4 are pure Rust — no system library or C toolchain

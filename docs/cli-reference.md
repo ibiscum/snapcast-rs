@@ -109,8 +109,18 @@ snapclient-rs [OPTIONS] [URL]
 - `--logfilter <LOGFILTER>`
   - Log filters: `<tag>:<level>[,<tag>:<level>]*`.
   - Default: `*:info`
+  - A single level like `info` is accepted as shorthand for `*:info`.
   - Tags can be aliases such as `Stream` or Rust targets such as `snapcast_client::stream`.
     For example: `*:info,snapcast_client::stream:debug`.
+  - Built-in tag aliases (case-insensitive):
+    - `Stream`, `Stats`, `Latency` → `snapcast_client::stream`
+    - `Controller` → `snapcast_client::controller`
+    - `Connection` → `snapcast_client::connection`
+    - `TimeProvider`, `Time_Provider` → `snapcast_client::time_provider`
+    - `Player`, `CoreAudioPlayer`, `AlsaPlayer`, `PulsePlayer` → `snapclient_rs::player`
+    - `Flac`, `FlacDecoder` → `snapcast_client::decoder::flac`
+    - `Opus`, `OpusDecoder` → `snapcast_client::decoder::opus`
+    - `Ogg`, `OggDecoder` → `snapcast_client::decoder::vorbis`
   - A nonblank `RUST_LOG` takes precedence and uses tracing syntax (e.g. `info,snapcast_client::stream=debug`).
     Invalid filters fail at startup; unset `RUST_LOG` to use `--logfilter` instead.
 

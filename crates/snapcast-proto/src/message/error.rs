@@ -2,7 +2,7 @@
 //!
 //! Sent from server to client, e.g. for authentication failures.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 
@@ -21,6 +21,13 @@ pub struct Error {
 }
 
 impl Error {
+    fn write_body<W: Write>(&self, w: &mut W) -> Result<(), ProtoError> {
+        w.write_u32::<LittleEndian>(self.code)?;
+        wire::write_string(w, &self.error)?;
+        wire::write_string(w, &self.message)?;
+        Ok(())
+    }
+
     /// Wire size: u32 code + (u32+error) + (u32+message).
     pub fn wire_size(&self) -> u32 {
         4 + wire::string_wire_size(&self.error) + wire::string_wire_size(&self.message)
@@ -38,12 +45,25 @@ impl Error {
         })
     }
 
+    /// Deserialize an error message from a byte slice.
+    ///
+    /// Reads one error payload from the start of `bytes` and ignores trailing
+    /// bytes (for example contiguous following frames).
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, ProtoError> {
+        let mut cursor = io::Cursor::new(bytes);
+        Self::read_from(&mut cursor)
+    }
+
+    /// Serialize as length-prefixed error payload bytes.
+    pub fn to_wire_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+        let mut buf = Vec::with_capacity(self.wire_size() as usize);
+        self.write_body(&mut buf)?;
+        Ok(buf)
+    }
+
     /// Serialize an error message to a writer.
     pub fn write_to<W: Write>(&self, w: &mut W) -> Result<(), ProtoError> {
-        w.write_u32::<LittleEndian>(self.code)?;
-        wire::write_string(w, &self.error)?;
-        wire::write_string(w, &self.message)?;
-        Ok(())
+        self.write_body(w)
     }
 }
 
@@ -51,6 +71,19 @@ impl Error {
 mod tests {
     use super::*;
     use crate::DEFAULT_MAX_PAYLOAD_SIZE;
+    use std::io;
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("intentional test write failure"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn round_trip() {
@@ -114,6 +147,19 @@ mod tests {
             msg.write_to(&mut buf).unwrap();
             assert_eq!(msg.wire_size(), buf.len() as u32);
         }
+    }
+
+    #[test]
+    fn to_wire_bytes_matches_write_to_output() {
+        let msg = Error {
+            code: 1234,
+            error: "Unauthorized".into(),
+            message: "Authentication required".into(),
+        };
+        let mut via_write = Vec::new();
+        msg.write_to(&mut via_write).unwrap();
+        let via_bytes = msg.to_wire_bytes().unwrap();
+        assert_eq!(via_bytes, via_write);
     }
 
     #[test]
@@ -206,5 +252,55 @@ mod tests {
             Error::read_from(&mut cursor),
             Err(ProtoError::PayloadTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn from_slice_accepts_trailing_bytes() {
+        let msg = Error {
+            code: 1,
+            error: "ok".into(),
+            message: "done".into(),
+        };
+        let mut buf = msg.to_wire_bytes().unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+        let decoded = Error::from_slice(&buf).unwrap();
+        assert_eq!(decoded, msg);
+    }
+
+    #[test]
+    fn from_slice_short_input_is_io_error() {
+        for n in 0..4 {
+            let err = Error::from_slice(&[0u8; 4][..n]).unwrap_err();
+            assert!(matches!(err, ProtoError::Io(_)), "n={n}, err={err:?}");
+        }
+    }
+
+    #[test]
+    fn read_from_consumes_only_declared_payload_and_leaves_trailing_bytes() {
+        let msg = Error {
+            code: 1,
+            error: "ok".into(),
+            message: "done".into(),
+        };
+        let mut buf = msg.to_wire_bytes().unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+        let mut cursor = std::io::Cursor::new(buf);
+        let decoded = Error::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, msg);
+        let mut trailing = [0u8; 2];
+        use std::io::Read as _;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing, [0xAA, 0xBB]);
+    }
+
+    #[test]
+    fn write_to_propagates_io_error() {
+        let msg = Error {
+            code: 1,
+            error: "ok".into(),
+            message: "done".into(),
+        };
+        let mut writer = FailingWriter;
+        assert!(matches!(msg.write_to(&mut writer), Err(ProtoError::Io(_))));
     }
 }
