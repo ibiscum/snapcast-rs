@@ -75,7 +75,7 @@
 * **docs:** add setup troubleshooting guidance for ALSA soundcard/mixer selection on Intel PCH analog output, including recommended `plughw:CARD=PCH,DEV=0` + hardware-mixer fallback order (`Master` → `Speaker` → `Digital` → `PCM` → `Headphone`), a dedicated mixer-mode section (`software`/`hardware`/`none`), a Snapweb checklist for group assignment, mute/volume, and active stream/source selection, and a concise note on when to enable `resampler` vs `adaptive-resampling`
 * **docs:** extend the snapclient profiling runbook (`docs/snapclient-profiling.md`) with concrete flamegraph generation from recorded perf captures (`perf.data.1`/`perf.data.2`), include resulting SVG artifacts in `docs/` (`docs/flamegraph-plughw.svg`/`docs/flamegraph-hw.svg`) with inline display, add inline display for the new prebuilt-binary run artifact (`docs/flamegraph-hw-new.svg`), and document exact `perf report`/`perf diff` analysis commands plus quick-readout and ranked optimization recommendations for `perf-hw-new.data`
 
-## [0.18.0-ibiscum.1]
+## [0.18.0-ibiscum.2]
 
 ### Features
 
@@ -87,7 +87,7 @@
 * **build:** refresh workspace dependency floor constraints and lockfile to current Rust 1.100.1-compatible releases, including breaking dependency-line bumps (`mdns-sd 0.23.1`, `rtrb 0.4.1`, `rusty_flac 0.7.0`, `tower-http 0.7.1`) plus patch/minor updates (`tokio 1.55.0`, `serde 1.0.230`, `socket2 0.6.7`)
 * **snapcast-server:** restore encoder trait buffering metadata support (`pending_frames`) and first-sample timestamp backdating helper used by stream chunk emission, with regression tests for offset and saturation behavior
 * **tests:** fix duplicate `mod tests` collisions in `snapcast-server`/`snapcast-proto` and remove an obsolete stream-status serde expectation so test modules compile consistently
-* **build:** fix workspace internal crate resolution for prerelease versioning by aligning internal dependency versions with `0.18.0-ibiscum.1` and restoring workspace-path wiring for `snapcast-proto` in server/client crates
+* **build:** fix workspace internal crate resolution for prerelease versioning by aligning internal dependency versions with `0.18.0-ibiscum.2` and restoring workspace-path wiring for `snapcast-proto` in server/client crates
 * **snapcast-client/tests:** add regression coverage that `send_request` fails with an explicit backlog-full error after buffering 64 non-matching replies, while preserving buffered message order for subsequent `recv` calls
 * **snapcast-client/tests:** add websocket regression coverage that rejects frames whose header declares payload size above `DEFAULT_MAX_PAYLOAD_SIZE` (even when the websocket message itself fits the transport size limit)
 * **snapcast-client/tests:** add WSS TLS-config regressions for empty PEM certificate files, ensuring explicit `no certificates found` failures for both server-CA and client-certificate-chain inputs

@@ -50,6 +50,14 @@ git remote -v
 git fetch --dry-run upstream
 ```
 
+### Creating PRs via CLI
+
+```bash
+gh pr create --repo ibiscum/snapcast-rs --base develop --head <your-branch>
+# or
+gh pr create --repo ibiscum/snapcast-rs --base main --head <your-branch>
+```
+
 ### Sync `origin/develop` with `upstream/main`
 
 Use this flow when your fork tracks upstream `main` but your working branch is
