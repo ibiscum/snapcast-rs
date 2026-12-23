@@ -5,6 +5,7 @@
 ### Bug Fixes
 
 * **snapclient-rs:** activate feature-gated adaptive resampling on the CPAL playback path (not only ALSA), keep fixed resampling as the `resampler` fallback when `adaptive-resampling` is disabled, and avoid feature-combination dead-code warnings
+* **snapclient-rs:** make ALSA direct-device playback robust by auto-negotiating output format (`FLOAT_LE` -> `S32_LE` -> `S16_LE`), preferring `S32_LE` over `S16_LE` when float is unsupported, and converting f32 mix output to the negotiated integer format before write
 * **snapclient-rs:** make `--mixer` mode parsing case-insensitive again (`software|hardware|script|none`) and add regression coverage for mixed-case mode names with parameters
 * **snapclient-rs:** harden CLI mixer parsing by tolerating whitespace around `--mixer <mode>:<param>`, include `feature=adaptive-resampling` in `--version` compile-time option reporting, and simplify legacy host/port fallback handling without changing behavior
 * **snapclient-rs:** make `--logfilter` parsing more consistent by treating a single level token (for example `info`) as `*:info`, rejecting empty tags (`:info`) with explicit diagnostics, and adding targeted logging regressions
@@ -72,6 +73,7 @@
 ### Documentation
 
 * **docs:** add setup troubleshooting guidance for ALSA soundcard/mixer selection on Intel PCH analog output, including recommended `plughw:CARD=PCH,DEV=0` + hardware-mixer fallback order (`Master` → `Speaker` → `Digital` → `PCM` → `Headphone`), a dedicated mixer-mode section (`software`/`hardware`/`none`), a Snapweb checklist for group assignment, mute/volume, and active stream/source selection, and a concise note on when to enable `resampler` vs `adaptive-resampling`
+* **docs:** extend the snapclient profiling runbook (`docs/snapclient-profiling.md`) with concrete flamegraph generation from recorded perf captures (`perf.data.1`/`perf.data.2`), include resulting SVG artifacts in `docs/` (`docs/flamegraph-plughw.svg`/`docs/flamegraph-hw.svg`) with inline display, add inline display for the new prebuilt-binary run artifact (`docs/flamegraph-hw-new.svg`), and document exact `perf report`/`perf diff` analysis commands plus quick-readout and ranked optimization recommendations for `perf-hw-new.data`
 
 ## [0.18.0-ibiscum.1]
 
