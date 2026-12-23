@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.18.0-ibiscum.1]
+
 ### Features
 
 * **snapcast-server/snapserver-rs:** add a feature-gated `rusty_flac` backend exposed as `--codec flac-rusty` (wire codec negotiation remains `flac`), including encoder selection wiring and compile-time feature forwarding
