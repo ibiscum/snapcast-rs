@@ -5,6 +5,11 @@
 use anyhow::{Result, ensure};
 use audioadapter_buffers::direct::InterleavedSlice;
 use rtrb::{Consumer, Producer, RingBuffer};
+#[cfg(feature = "adaptive-resampling")]
+use rubato::{
+    Adjustable, Async, FixedAsync, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction,
+};
 use rubato::{Fft, FixedSync, Resampler as RubatoResampler};
 use snapcast_proto::SampleFormat;
 
@@ -16,6 +21,28 @@ pub struct Resampler {
     in_format: SampleFormat,
     in_encoding: SampleEncoding,
     out_format: SampleFormat,
+    channels: usize,
+    input_scratch: Vec<f64>,
+    output_scratch: Vec<f64>,
+}
+
+#[derive(Clone, Copy)]
+enum DecodeMode {
+    I16,
+    I24InLe32,
+    I32,
+    F32,
+}
+
+/// Adaptive output-driven resampler for device-clocked playback loops.
+///
+/// Uses rubato's asynchronous sinc resampler in `FixedAsync::Output` mode so
+/// output block size stays constant while required input frames can vary.
+#[cfg(feature = "adaptive-resampling")]
+pub struct AdaptiveResampler {
+    resampler: Async<f64>,
+    in_format: SampleFormat,
+    in_encoding: SampleEncoding,
     channels: usize,
     input_scratch: Vec<f64>,
     output_scratch: Vec<f64>,
@@ -94,6 +121,7 @@ impl Resampler {
     /// block accumulates. Scratch buffers are allocated once and reused.
     pub fn process(&mut self, data: &mut Vec<u8>) -> Result<()> {
         let sample_size = usize::from(self.in_format.sample_size());
+        let mode = decode_mode(self.in_encoding, self.in_format.bits(), sample_size);
         let frame_size = self.channels * sample_size;
         let in_frames = data.len() / frame_size;
         let expected = self.input_frames();
@@ -105,53 +133,12 @@ impl Resampler {
         if self.input_scratch.len() != in_samples {
             self.input_scratch.resize(in_samples, 0.0);
         }
-
-        let mut sample_index = 0usize;
-        for (frame_idx, frame_bytes) in data.chunks_exact(frame_size).enumerate() {
-            for (ch, sample_bytes) in frame_bytes.chunks_exact(sample_size).enumerate() {
-                let sample = match sample_size {
-                    2 => {
-                        i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f64
-                            / i16::MAX as f64
-                    }
-                    4 if self.in_encoding == SampleEncoding::Float32 => f32::from_le_bytes([
-                        sample_bytes[0],
-                        sample_bytes[1],
-                        sample_bytes[2],
-                        sample_bytes[3],
-                    ])
-                        as f64,
-                    4 if self.in_format.bits() == 24 => {
-                        let sign = if (sample_bytes[2] & 0x80) != 0 {
-                            0xFF
-                        } else {
-                            0x00
-                        };
-                        i32::from_le_bytes([
-                            sample_bytes[0],
-                            sample_bytes[1],
-                            sample_bytes[2],
-                            sign,
-                        ]) as f64
-                            / snapcast_proto::PCM_24BIT_MAX as f64
-                    }
-                    4 => {
-                        i32::from_le_bytes([
-                            sample_bytes[0],
-                            sample_bytes[1],
-                            sample_bytes[2],
-                            sample_bytes[3],
-                        ]) as f64
-                            / i32::MAX as f64
-                    }
-                    _ => unreachable!("input format validated at construction"),
-                };
-                let idx = frame_idx * self.channels + ch;
-                debug_assert_eq!(idx, sample_index);
-                self.input_scratch[sample_index] = sample;
-                sample_index += 1;
-            }
-        }
+        decode_interleaved_samples(
+            &data[..in_samples * sample_size],
+            sample_size,
+            mode,
+            &mut self.input_scratch[..in_samples],
+        );
 
         let out_frames_cap = self.resampler.output_frames_next();
         let out_samples_cap = out_frames_cap * self.channels;
@@ -167,12 +154,7 @@ impl Resampler {
                 .process_into_buffer(&in_adapter, &mut out_adapter, None)?;
         let out_samples = out_frames * self.channels;
 
-        data.clear();
-        data.reserve(out_samples * 4);
-
-        for sample in &self.output_scratch[..out_samples] {
-            data.extend_from_slice(&(*sample as f32).to_le_bytes());
-        }
+        encode_f32_output(&self.output_scratch[..out_samples], data);
 
         Ok(())
     }
@@ -188,6 +170,131 @@ impl Resampler {
     }
 }
 
+#[cfg(feature = "adaptive-resampling")]
+impl AdaptiveResampler {
+    /// Create an output-driven adaptive resampler when rates differ.
+    ///
+    /// `output_frames` is the fixed output chunk size (for example ALSA period
+    /// frames). Returns `None` when no resampling is needed.
+    pub fn new_if_needed(
+        in_format: SampleFormat,
+        out_format: SampleFormat,
+        in_encoding: SampleEncoding,
+        output_frames: usize,
+    ) -> Result<Option<Self>> {
+        if out_format.rate() == 0 || out_format.rate() == in_format.rate() {
+            return Ok(None);
+        }
+
+        let channels = in_format.channels() as usize;
+        ensure!(channels != 0, "cannot resample 0 channels");
+        ensure!(
+            output_frames >= 2,
+            "resampling requires at least 2 output frames"
+        );
+        ensure!(
+            matches!(
+                (in_encoding, in_format.bits()),
+                (SampleEncoding::PcmInt, 16 | 24 | 32) | (SampleEncoding::Float32, 32)
+            ),
+            "unsupported resampler input: {:?} with {} bits",
+            in_encoding,
+            in_format.bits()
+        );
+        ensure!(
+            in_format.channels() == out_format.channels(),
+            "cannot resample {} input channels to {} output channels",
+            in_format.channels(),
+            out_format.channels()
+        );
+
+        let ratio = out_format.rate() as f64 / in_format.rate() as f64;
+        let params = SincInterpolationParameters::new(128, WindowFunction::BlackmanHarris2)
+            .oversampling_factor(128)
+            .interpolation(SincInterpolationType::Cubic);
+        let resampler = Async::new_sinc(
+            ratio,
+            1.0003,
+            &params,
+            output_frames,
+            channels,
+            FixedAsync::Output,
+        )?;
+        let input_frames = resampler.input_frames_next();
+        let output_frames = resampler.output_frames_next();
+        Ok(Some(Self {
+            resampler,
+            in_format,
+            in_encoding,
+            channels,
+            input_scratch: vec![0.0; input_frames * channels],
+            output_scratch: vec![0.0; output_frames * channels],
+        }))
+    }
+
+    /// Number of complete input frames required by the next call.
+    pub fn input_frames(&self) -> usize {
+        self.resampler.input_frames_next()
+    }
+
+    /// Number of output frames produced per call.
+    pub fn output_frames(&self) -> usize {
+        self.resampler.output_frames_next()
+    }
+
+    /// Filter delay in output frames.
+    pub fn output_delay(&self) -> usize {
+        self.resampler.output_delay()
+    }
+
+    /// Adjust the resample ratio relative to the nominal ratio.
+    pub fn set_ratio_relative(&mut self, ratio: f64, ramp: bool) -> Result<()> {
+        self.resampler.set_resample_ratio_relative(ratio, ramp)?;
+        Ok(())
+    }
+
+    /// Resample one input chunk into fixed-size interleaved f32 bytes.
+    pub fn process(&mut self, data: &mut Vec<u8>) -> Result<()> {
+        let sample_size = usize::from(self.in_format.sample_size());
+        let mode = decode_mode(self.in_encoding, self.in_format.bits(), sample_size);
+        let frame_size = self.channels * sample_size;
+        let in_frames = data.len() / frame_size;
+        let expected = self.input_frames();
+        ensure!(
+            in_frames == expected,
+            "resampler needs {expected} input frames, got {in_frames}"
+        );
+
+        let in_samples = in_frames * self.channels;
+        if self.input_scratch.len() != in_samples {
+            self.input_scratch.resize(in_samples, 0.0);
+        }
+        decode_interleaved_samples(
+            &data[..in_samples * sample_size],
+            sample_size,
+            mode,
+            &mut self.input_scratch[..in_samples],
+        );
+
+        let out_frames_cap = self.output_frames();
+        let out_samples_cap = out_frames_cap * self.channels;
+        if self.output_scratch.len() != out_samples_cap {
+            self.output_scratch.resize(out_samples_cap, 0.0);
+        }
+
+        let in_adapter = InterleavedSlice::new(&self.input_scratch, self.channels, in_frames)?;
+        let mut out_adapter =
+            InterleavedSlice::new_mut(&mut self.output_scratch, self.channels, out_frames_cap)?;
+        let (_, out_frames) =
+            self.resampler
+                .process_into_buffer(&in_adapter, &mut out_adapter, None)?;
+
+        let out_samples = out_frames * self.channels;
+        encode_f32_output(&self.output_scratch[..out_samples], data);
+        Ok(())
+    }
+}
+
 /// Lock-free SPSC buffering bridge between variable-sized producers/consumers
 /// and fixed-size resampler blocks.
 pub struct SpscResamplerBridge {
@@ -196,11 +303,64 @@ pub struct SpscResamplerBridge {
     input_consumer: Consumer<u8>,
     output_producer: Producer<u8>,
     output_consumer: Consumer<u8>,
-    input_block: Vec<u8>,
     process_block: Vec<u8>,
     pop_block: Vec<u8>,
     input_block_bytes: usize,
     output_block_bytes_cap: usize,
+}
+
+#[inline]
+fn decode_mode(in_encoding: SampleEncoding, bits: u16, sample_size: usize) -> DecodeMode {
+    match (in_encoding, bits, sample_size) {
+        (SampleEncoding::PcmInt, 16, 2) => DecodeMode::I16,
+        (SampleEncoding::PcmInt, 24, 4) => DecodeMode::I24InLe32,
+        (SampleEncoding::PcmInt, 32, 4) => DecodeMode::I32,
+        (SampleEncoding::Float32, 32, 4) => DecodeMode::F32,
+        _ => unreachable!("input format validated at construction"),
+    }
+}
+
+#[inline]
+fn decode_interleaved_samples(input: &[u8], sample_size: usize, mode: DecodeMode, out: &mut [f64]) {
+    for (dst, sample_bytes) in out.iter_mut().zip(input.chunks_exact(sample_size)) {
+        *dst = match mode {
+            DecodeMode::I16 => {
+                i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f64 / i16::MAX as f64
+            }
+            DecodeMode::I24InLe32 => {
+                let sign = if (sample_bytes[2] & 0x80) != 0 {
+                    0xFF
+                } else {
+                    0x00
+                };
+                i32::from_le_bytes([sample_bytes[0], sample_bytes[1], sample_bytes[2], sign]) as f64
+                    / snapcast_proto::PCM_24BIT_MAX as f64
+            }
+            DecodeMode::I32 => {
+                i32::from_le_bytes([
+                    sample_bytes[0],
+                    sample_bytes[1],
+                    sample_bytes[2],
+                    sample_bytes[3],
+                ]) as f64
+                    / i32::MAX as f64
+            }
+            DecodeMode::F32 => f32::from_le_bytes([
+                sample_bytes[0],
+                sample_bytes[1],
+                sample_bytes[2],
+                sample_bytes[3],
+            ]) as f64,
+        };
+    }
+}
+
+#[inline]
+fn encode_f32_output(samples: &[f64], out: &mut Vec<u8>) {
+    out.resize(samples.len() * 4, 0);
+    for (src, dst) in samples.iter().zip(out.chunks_exact_mut(4)) {
+        dst.copy_from_slice(&(*src as f32).to_le_bytes());
+    }
 }
 
 impl SpscResamplerBridge {
@@ -246,7 +406,6 @@ impl SpscResamplerBridge {
             input_consumer,
             output_producer,
             output_consumer,
-            input_block: vec![0u8; input_block_bytes],
             process_block: vec![0u8; input_block_bytes],
             pop_block: Vec::new(),
             input_block_bytes,
@@ -268,12 +427,10 @@ impl SpscResamplerBridge {
         while self.input_consumer.slots() >= self.input_block_bytes
             && self.output_producer.slots() >= self.output_block_bytes_cap
         {
-            self.input_consumer
-                .pop_entire_slice(&mut self.input_block)
-                .map_err(|e| anyhow::anyhow!("input ring pop failed: {e}"))?;
-
             self.process_block.resize(self.input_block_bytes, 0);
-            self.process_block.copy_from_slice(&self.input_block);
+            self.input_consumer
+                .pop_entire_slice(&mut self.process_block)
+                .map_err(|e| anyhow::anyhow!("input ring pop failed: {e}"))?;
             self.inner.process(&mut self.process_block)?;
 
             self.output_producer
@@ -552,6 +709,36 @@ mod tests {
     }
 
     #[test]
+    fn process_micro_loop_keeps_output_vec_capacity_stable() {
+        let input = SampleFormat::new(44_100, 16, 2);
+        let output = SampleFormat::new(48_000, 32, 2);
+        let mut r = make_resampler(input, output, SampleEncoding::PcmInt, 441);
+        let in_bytes = 441 * usize::from(input.frame_size());
+        let expected_out_bytes = r.output_frames() * usize::from(r.output_format().frame_size());
+
+        let mut block = vec![0u8; in_bytes];
+        let mut cap = 0usize;
+        for i in 0..200 {
+            for (idx, b) in block.iter_mut().enumerate() {
+                *b = idx.wrapping_add(i) as u8;
+            }
+            r.process(&mut block).unwrap();
+            assert_eq!(block.len(), expected_out_bytes);
+            if cap == 0 {
+                cap = block.capacity();
+                assert!(cap >= expected_out_bytes);
+            } else {
+                assert_eq!(
+                    block.capacity(),
+                    cap,
+                    "output Vec capacity should remain stable in steady state"
+                );
+            }
+            block.resize(in_bytes, 0);
+        }
+    }
+
+    #[test]
     fn spsc_bridge_preserves_resampled_order_for_variable_push_pop_sizes() {
         let input = SampleFormat::new(44_100, 32, 2);
         let output = SampleFormat::new(48_000, 32, 2);
@@ -612,6 +799,49 @@ mod tests {
     }
 
     #[test]
+    fn spsc_bridge_micro_loop_keeps_internal_capacities_stable() {
+        let input = SampleFormat::new(44_100, 16, 2);
+        let output = SampleFormat::new(48_000, 32, 2);
+        let mut bridge = SpscResamplerBridge::new(
+            make_resampler(input, output, SampleEncoding::PcmInt, 441),
+            441 * 3,
+            480 * 3,
+        )
+        .unwrap();
+        let process_cap = bridge.input_block_bytes.max(bridge.output_block_bytes_cap);
+        let mut pop_cap = bridge.pop_block.capacity();
+        let mut drain = vec![0.0f32; 128];
+
+        let source_block = vec![0x11u8; 441 * usize::from(input.frame_size())];
+        for _ in 0..100 {
+            let mut cursor = 0usize;
+            while cursor < source_block.len() {
+                let pushed = bridge.push_input(&source_block[cursor..]);
+                cursor += pushed;
+                bridge.process_available().unwrap();
+                while bridge.pop_output_f32(&mut drain) > 0 {}
+            }
+            bridge.process_available().unwrap();
+            while bridge.pop_output_f32(&mut drain) > 0 {}
+            assert_eq!(
+                bridge.process_block.capacity(),
+                process_cap,
+                "process scratch capacity should settle at max input/output block bytes"
+            );
+            if pop_cap == 0 {
+                pop_cap = bridge.pop_block.capacity();
+                assert!(pop_cap > 0);
+            } else {
+                assert_eq!(
+                    bridge.pop_block.capacity(),
+                    pop_cap,
+                    "pop scratch capacity should remain stable in steady state"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn spsc_bridge_requires_capacity_for_one_full_block() {
         let input = SampleFormat::new(44_100, 16, 2);
         let output = SampleFormat::new(48_000, 32, 2);
@@ -626,5 +856,65 @@ mod tests {
             err.to_string()
                 .contains("must hold at least one full resampler block")
         );
+    }
+
+    #[cfg(feature = "adaptive-resampling")]
+    #[test]
+    fn adaptive_resampler_supports_ratio_nudging_and_fixed_output() {
+        let input = SampleFormat::new(44_100, 32, 2);
+        let output = SampleFormat::new(48_000, 32, 2);
+        let mut r = AdaptiveResampler::new_if_needed(input, output, SampleEncoding::Float32, 512)
+            .unwrap()
+            .unwrap();
+        let in_frames = r.input_frames();
+        let mut block = Vec::with_capacity(in_frames * 8);
+        for i in 0..in_frames {
+            block.extend_from_slice(&(i as f32 * 0.01).sin().to_le_bytes());
+            block.extend_from_slice(&(i as f32 * 0.02).cos().to_le_bytes());
+        }
+
+        r.set_ratio_relative(1.0001, true).unwrap();
+        r.process(&mut block).unwrap();
+        assert_eq!(block.len(), r.output_frames() * 2 * 4);
+    }
+
+    #[cfg(feature = "adaptive-resampling")]
+    #[test]
+    fn adaptive_resampler_rejects_out_of_bounds_ratio() {
+        let input = SampleFormat::new(44_100, 32, 2);
+        let output = SampleFormat::new(48_000, 32, 2);
+        let mut r = AdaptiveResampler::new_if_needed(input, output, SampleEncoding::Float32, 512)
+            .unwrap()
+            .unwrap();
+        assert!(r.set_ratio_relative(1.01, true).is_err());
+    }
+
+    #[cfg(feature = "adaptive-resampling")]
+    #[test]
+    fn adaptive_process_micro_loop_keeps_output_vec_capacity_stable() {
+        let input = SampleFormat::new(44_100, 32, 2);
+        let output = SampleFormat::new(48_000, 32, 2);
+        let mut r = AdaptiveResampler::new_if_needed(input, output, SampleEncoding::Float32, 512)
+            .unwrap()
+            .unwrap();
+        let mut block = Vec::new();
+        let mut cap = 0usize;
+        for i in 0..200 {
+            let in_frames = r.input_frames();
+            let in_bytes = in_frames * usize::from(input.frame_size());
+            let expected_out_bytes = r.output_frames() * usize::from(output.frame_size());
+            block.resize(in_bytes, 0);
+            for (idx, b) in block.iter_mut().enumerate() {
+                *b = idx.wrapping_add(i) as u8;
+            }
+            r.process(&mut block).unwrap();
+            assert_eq!(block.len(), expected_out_bytes);
+            if cap == 0 {
+                cap = block.capacity();
+                assert!(cap >= expected_out_bytes);
+            } else {
+                assert_eq!(block.capacity(), cap);
+            }
+        }
     }
 }

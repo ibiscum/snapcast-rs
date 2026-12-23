@@ -421,10 +421,21 @@ fn run_alsa(
         );
         let device_format =
             snapcast_proto::SampleFormat::new(device_rate, 32, device_channels as u16);
-        PlaybackResampler::new(format, device_format, encoding)?
+        #[cfg(feature = "adaptive-resampling")]
+        {
+            AlsaAdaptiveResampler::new(format, device_format, encoding, period_frames)?
+        }
+        #[cfg(not(feature = "adaptive-resampling"))]
+        {
+            PlaybackResampler::new(format, device_format, encoding)?
+        }
     } else {
         None
     };
+    #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+    let mut drift_controller = resampler
+        .as_ref()
+        .map(|_| RatioPiController::new(period_frames as f64 * 2.0, 5));
 
     #[cfg(not(feature = "resampler"))]
     anyhow::ensure!(
@@ -451,7 +462,19 @@ fn run_alsa(
             crate::notify_status(&format!("Playing {device_rate} Hz/{device_channels} ch"));
 
             while matches!(stop.has_changed(), Ok(false)) {
-                let buffer_dac_usec = (period_frames as i64 * 1_000_000) / i64::from(device_rate);
+                let device_delay_frames = pcm
+                    .delay()
+                    .map(|d| (d.max(0) as i64).max(period_frames as i64))
+                    .unwrap_or(period_frames as i64);
+                #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+                let resampler_delay_frames = resampler
+                    .as_ref()
+                    .map(|r| r.output_delay_frames() as i64)
+                    .unwrap_or(0);
+                #[cfg(not(all(feature = "resampler", feature = "adaptive-resampling")))]
+                let resampler_delay_frames = 0i64;
+                let total_delay_frames = device_delay_frames + resampler_delay_frames;
+                let buffer_dac_usec = (total_delay_frames * 1_000_000) / i64::from(device_rate);
                 let server_now = {
                     let tp = time_provider.lock().unwrap_or_else(|e| e.into_inner());
                     now_usec() + tp.diff_to_server_usec()
@@ -467,15 +490,18 @@ fn run_alsa(
                 if let Some(ref mut r) = resampler {
                     drop(s);
                     r.fill(&mut output, |pcm, frames, offset_usec| {
-                        pcm.fill(0);
                         let mut stream_guard = stream.lock().unwrap_or_else(|e| e.into_inner());
                         if stream_guard.format() == format && stream_guard.encoding() == encoding {
-                            stream_guard.get_player_chunk_or_silence(
+                            if !stream_guard.get_player_chunk_or_silence(
                                 server_now,
                                 buffer_dac_usec + offset_usec,
                                 pcm,
                                 frames,
-                            );
+                            ) {
+                                pcm.fill(0);
+                            }
+                        } else {
+                            pcm.fill(0);
                         }
                     })?;
                 } else {
@@ -534,6 +560,23 @@ fn run_alsa(
                             break;
                         }
                         Err(err) => return Err(err.into()),
+                    }
+                }
+                #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+                if let (Some(ref mut r), Some(ref mut ctl)) =
+                    (resampler.as_mut(), drift_controller.as_mut())
+                {
+                    if let Ok(delay_frames) = pcm.delay() {
+                        if let Some(ratio) = ctl.update(delay_frames.max(0) as f64) {
+                            if let Err(error) = r.set_ratio_relative(ratio, true) {
+                                tracing::warn!(
+                                    backend = "alsa",
+                                    ratio,
+                                    error = %error,
+                                    "Failed to apply adaptive resample ratio"
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -639,6 +682,132 @@ impl PlaybackResampler {
             written += count;
         }
         Ok(())
+    }
+}
+
+#[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+struct AlsaAdaptiveResampler {
+    inner: snapcast_client::resampler::AdaptiveResampler,
+    input: snapcast_proto::SampleFormat,
+    output_rate: u32,
+    block: Vec<u8>,
+}
+
+#[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+impl AlsaAdaptiveResampler {
+    fn new(
+        input: snapcast_proto::SampleFormat,
+        output: snapcast_proto::SampleFormat,
+        encoding: SampleEncoding,
+        output_frames: usize,
+    ) -> anyhow::Result<Option<Self>> {
+        Ok(
+            snapcast_client::resampler::AdaptiveResampler::new_if_needed(
+                input,
+                output,
+                encoding,
+                output_frames,
+            )?
+            .map(|inner| Self {
+                inner,
+                input,
+                output_rate: output.rate(),
+                block: Vec::new(),
+            }),
+        )
+    }
+
+    fn output_delay_frames(&self) -> usize {
+        self.inner.output_delay()
+    }
+
+    fn set_ratio_relative(&mut self, ratio: f64, ramp: bool) -> anyhow::Result<()> {
+        self.inner.set_ratio_relative(ratio, ramp)
+    }
+
+    fn fill(
+        &mut self,
+        output: &mut [f32],
+        mut read_input: impl FnMut(&mut [u8], u32, i64),
+    ) -> anyhow::Result<()> {
+        let channels = usize::from(self.input.channels());
+        anyhow::ensure!(channels > 0, "resampler input has zero channels");
+        let out_frames = output.len() / channels;
+        anyhow::ensure!(
+            out_frames == self.inner.output_frames(),
+            "expected {} output frames, got {}",
+            self.inner.output_frames(),
+            out_frames
+        );
+
+        let in_frames = self.inner.input_frames();
+        self.block
+            .resize(in_frames * usize::from(self.input.frame_size()), 0);
+        let offset_usec =
+            (self.inner.output_delay() as i64 * 1_000_000) / i64::from(self.output_rate);
+        read_input(&mut self.block, in_frames as u32, offset_usec);
+
+        self.inner.process(&mut self.block)?;
+        let needed_bytes = output.len() * 4;
+        anyhow::ensure!(
+            self.block.len() >= needed_bytes,
+            "resampler produced {} bytes, expected at least {needed_bytes}",
+            self.block.len()
+        );
+        for (dst, src) in output.iter_mut().zip(
+            self.block[..needed_bytes]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied(),
+        ) {
+            *dst = f32::from_le_bytes(src);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+struct RatioPiController {
+    target_delay_frames: f64,
+    update_every: usize,
+    counter: usize,
+    integral: f64,
+}
+
+#[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+impl RatioPiController {
+    const KP: f64 = 2.5e-6;
+    const KI: f64 = 2.0e-7;
+    const MAX_RELATIVE_DELTA: f64 = 100.0 / 1_000_000.0;
+    const INTEGRAL_CLAMP: f64 = 20_000.0;
+    const DEADBAND_FRAMES: f64 = 2.0;
+
+    fn new(target_delay_frames: f64, update_every: usize) -> Self {
+        Self {
+            target_delay_frames,
+            update_every: update_every.max(1),
+            counter: 0,
+            integral: 0.0,
+        }
+    }
+
+    fn update(&mut self, measured_delay_frames: f64) -> Option<f64> {
+        self.counter += 1;
+        if self.counter < self.update_every {
+            return None;
+        }
+        self.counter = 0;
+
+        let mut error = self.target_delay_frames - measured_delay_frames;
+        if error.abs() <= Self::DEADBAND_FRAMES {
+            error = 0.0;
+        }
+        self.integral = (self.integral + error).clamp(-Self::INTEGRAL_CLAMP, Self::INTEGRAL_CLAMP);
+
+        let correction = (Self::KP * error + Self::KI * self.integral)
+            .clamp(-Self::MAX_RELATIVE_DELTA, Self::MAX_RELATIVE_DELTA);
+        Some(1.0 + correction)
     }
 }
 
@@ -1060,6 +1229,18 @@ mod tests {
                 .expect("channel mismatch must be rejected");
             assert!(err.to_string().contains("without channel conversion"));
         }
+    }
+
+    #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+    #[test]
+    fn pi_controller_deadband_and_clamp_behavior() {
+        let mut ctl = RatioPiController::new(100.0, 1);
+        let ratio = ctl.update(101.0).unwrap();
+        assert_eq!(ratio, 1.0);
+
+        let mut ctl = RatioPiController::new(100.0, 1);
+        let ratio = ctl.update(-10_000.0).unwrap();
+        assert_eq!(ratio, 1.0 + RatioPiController::MAX_RELATIVE_DELTA);
     }
 
     #[cfg(feature = "resampler")]

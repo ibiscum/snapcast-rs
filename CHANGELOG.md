@@ -26,6 +26,13 @@
 * **snapcast-client/tests:** fix encryption-gated crypto test helper by removing an undeclared/unused `AtomicU64` reference so `--features encryption` test builds compile and execute
 * **snapcast-client/tests:** add double-buffer regression coverage that `median` fallback paths (`mean_count` 0/1/>len) keep using the documented upper-middle value for even-length samples
 * **snapcast-client/tests:** add run-loop regression coverage that canceling an in-progress `run()` still consumes the one-shot run slot (`run() already called` on next invocation)
+* **snapcast-client:** update WSS TLS configuration to non-deprecated rustls provider/config builders (`builder_with_provider` + aws-lc-rs provider) and remove deprecated ring-provider test setup warnings
+* **snapcast-client:** align stream hard-sync docs with implemented multi-threshold retrigger logic and add regression coverage that full-silence hard-sync keeps hard-sync mode active without consuming chunk frames
+* **snapcast-client:** optimize stream correction/hard-sync hot paths by caching mini-median per call, reducing repeated hard-sync chunk computations, adding ±1 correction fast paths, and avoiding `read_with_correction` scratch-buffer moves; add focused correction micro-regression coverage for progress and scratch-capacity stability
+* **snapcast-client:** optimize resampler hot paths by deduplicating PCM decode logic across fixed/adaptive paths, precomputing decode mode once per call, replacing per-sample output-byte extension with pre-sized writes, removing extra SPSC bridge block copy, and adding micro-loop regressions for output/scratch capacity stability
+* **snapcast-client/tests:** add `TimeProvider` regressions for reset-state clearing and explicit `set_diff_ms` rejection at the `i64::MAX` boundary (matching documented exclusive upper-bound behavior)
+* **snapcast-client:** optimize `TimeProvider` hot path by centralizing sample recording timestamps, fast-pathing first-sample median updates, and skipping redundant atomic writes when the computed median is unchanged
+* **snapcast-client:** optimize FLAC decoder hot paths by reusing header-prefix and decoded-PCM scratch buffers, converting PCM→f32 directly into caller-provided output storage, adding 16/24/32-bit fast-path sample conversion, and adding micro-loop regressions for decode scratch/output capacity stability
 * **snapcast-tests:** add feature-gated end-to-end audio round-trip coverage for server codec `flac-rusty` to verify server/client interoperability in the integration harness
 * **snapserver-rs:** make librespot source validation and metadata parsing consistent by rejecting partial credentials (`username`/`password` must be provided together), restricting track-title extraction to `librespot_playback::player` loaded lines, trimming extracted titles, and adding targeted regression tests
 * **snapserver-rs:** make shared stream PCM pumping surface non-EOF read failures with explicit warnings (while keeping EOF restart behavior), and add regression tests for chunk payload forwarding, timestamp-step consistency, and paced first-chunk emission semantics
@@ -50,11 +57,13 @@
 * **snapclient-rs:** make Linux `--list` fallback behavior explicit by reporting that `--player alsa` listing still uses CPAL devices (same as unknown backends), with unit coverage for fallback diagnostics
 * **snapclient-rs:** make mixer backend parsing consistent by treating mode names case-insensitively (`software|hardware|script|none`), with regression coverage for mixed-case mode inputs
 * **snapclient-rs:** make shutdown signal integration expectations consistent across startup phases by requiring clean exits after handshake begins while accepting signal-terminated exits before first connection, with regression coverage for both `SIGINT` and `SIGTERM`
+* **snapclient-rs:** add feature-gated (`adaptive-resampling`) ALSA output-driven adaptive resampling with fixed-period `rubato::FixedAsync::Output`, conservative PI ratio nudging (deadband, integral clamp, ±100 ppm clamp), and regressions for ratio clamp/deadband behavior
 
 ### Documentation
 
 * update FLAC encoder evaluation with measured three-candidate (`flacenc`, `oxideav-flac`, `rusty_flac`) results and current repo integration status for `rusty_flac`
 * document a dedicated friendly-fork sync flow for merging `upstream/main` into `origin/develop`
+* document when to enable `adaptive-resampling` (`--player alsa` drift-control use case) and add the feature to the cargo feature matrix
 
 ## [0.19.0](https://github.com/metaneutrons/snapcast-rs/compare/v0.18.0...v0.19.0) (2026-12-06)
 

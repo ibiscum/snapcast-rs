@@ -94,7 +94,11 @@ impl WssConnection {
             }
         }
 
-        let builder = ClientConfig::builder().with_root_certificates(root_store);
+        let builder = ClientConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(root_store);
         let config = match (&self.config.certificate, &self.config.certificate_key) {
             (None, None) => builder.with_no_client_auth(),
             (Some(cert), Some(key)) => {
@@ -153,13 +157,9 @@ fn load_certificates(path: &std::path::Path) -> Result<Vec<CertificateDer<'stati
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf};
     use snapcast_proto::message::time::Time;
+    use std::{fs, path::PathBuf};
     use tokio::net::TcpListener;
-
-    fn ensure_crypto_provider() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
 
     fn write_temp_file(name: &str, content: &[u8]) -> PathBuf {
         let nonce = std::time::SystemTime::now()
@@ -214,7 +214,6 @@ mod tests {
 
     #[test]
     fn build_tls_config_rejects_password_protected_keys() {
-        ensure_crypto_provider();
         let conn = WssConnection::new(
             "example.invalid",
             1788,
@@ -231,7 +230,6 @@ mod tests {
 
     #[test]
     fn build_tls_config_requires_cert_and_key_together() {
-        ensure_crypto_provider();
         let only_cert = WssConnection::new(
             "example.invalid",
             1788,
@@ -266,7 +264,6 @@ mod tests {
 
     #[test]
     fn build_tls_config_rejects_invalid_server_ca_path() {
-        ensure_crypto_provider();
         let conn = WssConnection::new(
             "example.invalid",
             1788,
@@ -281,7 +278,6 @@ mod tests {
 
     #[test]
     fn build_tls_config_rejects_empty_server_ca_file() {
-        ensure_crypto_provider();
         let server_ca = write_temp_file("server-ca-empty", b"");
         let conn = WssConnection::new(
             "example.invalid",
@@ -301,7 +297,6 @@ mod tests {
 
     #[test]
     fn build_tls_config_rejects_empty_client_certificate_chain() {
-        ensure_crypto_provider();
         let client_cert = write_temp_file("client-cert-empty", b"");
         let dummy_key = write_temp_file("client-key-dummy", b"");
         let conn = WssConnection::new(
@@ -314,18 +309,16 @@ mod tests {
             },
         );
         let err = conn.build_tls_config().unwrap_err();
-        assert!(
-            err.to_string()
-                .contains(&format!("no certificates found in {}", client_cert.display()))
-        );
+        assert!(err.to_string().contains(&format!(
+            "no certificates found in {}",
+            client_cert.display()
+        )));
         let _ = fs::remove_file(client_cert);
         let _ = fs::remove_file(dummy_key);
     }
 
     #[tokio::test]
     async fn connect_failure_includes_wss_context() {
-        ensure_crypto_provider();
-
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener); // Free the port so connect fails predictably.

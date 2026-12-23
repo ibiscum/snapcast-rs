@@ -136,8 +136,9 @@ const DEFAULT_BUFFER_MS: i64 = 1000;
 ///
 /// There are two main modes of synchronization:
 ///
-/// 1. **Hard Sync**: Used when the client is far out of sync (> 50ms) or just starting.
-///    In this mode, the stream skips forward in the buffer or inserts silence to reach
+/// 1. **Hard Sync**: Used at startup and when drift thresholds are exceeded
+///    (buffer-median/short-median/mini-median or absolute age limits). In this
+///    mode, the stream skips forward in the buffer or inserts silence to reach
 ///    the desired target time exactly.
 /// 2. **Soft Sync**: Used for fine-tuning when the drift is small (typically < 10ms).
 ///    Instead of jumping, the stream subtly adjusts the playback rate (e.g., by 0.05%)
@@ -334,12 +335,13 @@ impl Stream {
                 let age = target_usec - chunk.start_usec();
                 let consumed = chunk.read_pos / frame_size;
                 let cursor_usec = consumed as i64 * 1_000_000 / rate;
+                let chunk_frames = chunk.data.len() / frame_size;
                 if age < cursor_usec {
                     let gap = i128::from(cursor_usec) - i128::from(age);
                     break (gap * i128::from(rate) / 1_000_000).min(i128::from(frames)) as u32;
                 }
                 let target_frame = i128::from(age) * i128::from(rate) / 1_000_000;
-                if target_frame < (chunk.data.len() / frame_size) as i128 {
+                if target_frame < chunk_frames as i128 {
                     chunk.read_pos = (target_frame as usize).max(consumed) * frame_size;
                     break 0;
                 }
@@ -386,6 +388,7 @@ impl Stream {
 
         // Reset sample rate to nominal, soft sync may override below
         self.set_real_sample_rate(self.format.rate() as f64);
+        let mini_median = self.mini_buffer.median_simple();
 
         // Hard sync re-trigger thresholds (matching C++)
         if self.buffer.full()
@@ -407,12 +410,12 @@ impl Stream {
             );
             self.hard_sync = true;
         } else if self.mini_buffer.full()
-            && self.mini_buffer.median_simple().abs() > HARD_SYNC_MINI_MEDIAN_USEC
+            && mini_median.abs() > HARD_SYNC_MINI_MEDIAN_USEC
             && age_usec.abs() > HARD_SYNC_MIN_AGE_USEC
         {
             tracing::info!(
                 age_usec,
-                mini_median = self.mini_buffer.median_simple(),
+                mini_median,
                 "Hard sync: mini buffer full, |mini_median| > 50ms"
             );
             self.hard_sync = true;
@@ -421,7 +424,6 @@ impl Stream {
             self.hard_sync = true;
         } else if self.short_buffer.full() {
             // Soft sync: adjust playback speed based on drift
-            let mini_median = self.mini_buffer.median_simple();
             if self.short_median > CORRECTION_BEGIN_USEC
                 && mini_median > SOFT_SYNC_MIN_USEC
                 && age_usec > SOFT_SYNC_MIN_USEC
@@ -451,7 +453,7 @@ impl Stream {
                 target: "Stats",
                 "Chunk: {}\t{}\t{}\t{}\t{}\t{}\t{}",
                 age_usec,
-                self.mini_buffer.median_simple(),
+                mini_median,
                 self.short_median,
                 self.median,
                 self.buffer.len(),
@@ -526,9 +528,32 @@ impl Stream {
         let to_read = (frames as i32 + correction) as u32;
         let frame_size = self.format.frame_size() as usize;
 
-        self.read_buf.resize(to_read as usize * frame_size, 0);
-        let mut read_buf = std::mem::take(&mut self.read_buf);
-        let ts = self.read_next(&mut read_buf, to_read);
+        let ts = self.read_next_into_scratch(to_read);
+
+        if correction == 1 {
+            let split = to_read as usize / 2;
+            let first_frames = split.saturating_sub(1);
+            let first = first_frames * frame_size;
+            output[..first].copy_from_slice(&self.read_buf[..first]);
+            let remaining = frames as usize - first_frames;
+            let src = split * frame_size;
+            let dst = first_frames * frame_size;
+            let len = remaining * frame_size;
+            output[dst..dst + len].copy_from_slice(&self.read_buf[src..src + len]);
+            return ts;
+        }
+
+        if correction == -1 {
+            let split = frames as usize / 2;
+            let first = split * frame_size;
+            output[..first].copy_from_slice(&self.read_buf[..first]);
+            let src = (split - 1) * frame_size;
+            let dst = split * frame_size;
+            let remaining = frames as usize - split;
+            let len = remaining * frame_size;
+            output[dst..dst + len].copy_from_slice(&self.read_buf[src..src + len]);
+            return ts;
+        }
 
         let max = if correction < 0 {
             frames as usize
@@ -551,18 +576,41 @@ impl Stream {
                 let dst_start = pos * frame_size;
                 let len = size * frame_size;
                 output[dst_start..dst_start + len]
-                    .copy_from_slice(&read_buf[src_start..src_start + len]);
+                    .copy_from_slice(&self.read_buf[src_start..src_start + len]);
             } else {
                 let src_start = pos * frame_size;
                 let dst_start = (pos - n) * frame_size;
                 let len = size * frame_size;
                 output[dst_start..dst_start + len]
-                    .copy_from_slice(&read_buf[src_start..src_start + len]);
+                    .copy_from_slice(&self.read_buf[src_start..src_start + len]);
             }
             pos += size;
         }
 
-        self.read_buf = read_buf;
+        ts
+    }
+
+    fn read_next_into_scratch(&mut self, frames: u32) -> Option<i64> {
+        let frame_size = usize::from(self.format.frame_size());
+        let needed = frames as usize * frame_size;
+        self.read_buf.resize(needed, 0);
+        let mut ts = None;
+        let mut read = 0u32;
+        while read < frames && self.advance_to_playable_chunk() {
+            let chunk = self.current.as_mut().unwrap();
+            let consumed_frames = chunk.read_pos / frame_size;
+            let offset = read as usize * frame_size;
+            let n = chunk.read_frames(&mut self.read_buf[offset..], frames - read);
+            if n == 0 {
+                break;
+            }
+            ts.get_or_insert_with(|| {
+                chunk.start_usec()
+                    + consumed_frames as i64 * 1_000_000 / i64::from(self.format.rate())
+            });
+            read += n;
+        }
+        self.read_buf[read as usize * frame_size..].fill(0);
         ts
     }
 }
@@ -585,6 +633,13 @@ mod tests {
         ids.into_iter()
             .flat_map(|id| [id, id + 100])
             .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+
+    fn left_ids(samples: &[u8]) -> Vec<u16> {
+        samples
+            .chunks_exact(4)
+            .map(|frame| u16::from_le_bytes([frame[0], frame[1]]))
             .collect()
     }
 
@@ -681,6 +736,31 @@ mod tests {
         let result = stream.get_player_chunk(server_now, 0, &mut buf, 480);
         assert!(result);
         assert!(buf.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn hard_sync_full_silence_keeps_sync_state_and_does_not_consume_chunk() {
+        let f = fmt();
+        let mut stream = Stream::new(f);
+        stream.set_buffer_ms(1000);
+        stream.add_chunk(make_chunk(100, 0, 4800, f));
+        let mut buf = vec![0xFFu8; 480 * f.frame_size() as usize];
+
+        assert!(stream.get_player_chunk(100_000_000, 0, &mut buf, 480));
+        assert!(buf.iter().all(|&b| b == 0));
+        assert!(
+            stream.hard_sync,
+            "full-silence hard-sync must stay in hard sync"
+        );
+        assert_eq!(
+            stream
+                .current
+                .as_ref()
+                .expect("chunk should still be current")
+                .read_pos,
+            0,
+            "early-silence path must not consume source frames"
+        );
     }
 
     #[test]
@@ -797,6 +877,57 @@ mod tests {
         // correction is clamped to -(frames-1), so this must not underflow/panic.
         let ts = stream.read_with_correction(&mut output, 10, -10_000);
         assert!(ts.is_some());
+    }
+
+    #[test]
+    fn read_with_correction_plus_minus_one_micro_path_keeps_progress() {
+        let f = fmt();
+        let mut stream = Stream::new(f);
+        stream.add_chunk(PcmChunk::new(
+            Timeval { sec: 100, usec: 0 },
+            stereo_frames(0..5000),
+            f,
+        ));
+
+        let mut output = vec![0u8; 48 * f.frame_size() as usize];
+        let mut last_left = 0u16;
+        let mut first = true;
+        let mut cap = 0usize;
+        for i in 0..100 {
+            let correction = if i % 2 == 0 { 1 } else { -1 };
+            assert!(
+                stream
+                    .read_with_correction(&mut output, 48, correction)
+                    .is_some()
+            );
+            let ids = left_ids(&output);
+            assert_eq!(ids.len(), 48);
+            for id in ids {
+                if first {
+                    first = false;
+                } else {
+                    assert!(
+                        id >= last_left.saturating_sub(1),
+                        "left channel should progress with only tiny correction-induced overlap"
+                    );
+                }
+                last_left = id;
+            }
+            if cap == 0 {
+                cap = stream.read_buf.capacity();
+                assert!(cap >= 48 * f.frame_size() as usize);
+            } else {
+                assert_eq!(
+                    stream.read_buf.capacity(),
+                    cap,
+                    "scratch buffer capacity should be stable across correction calls"
+                );
+            }
+        }
+
+        let mut next = [0u8; 4];
+        stream.read_next(&mut next, 1).unwrap();
+        assert_eq!(u16::from_le_bytes([next[0], next[1]]), 4800);
     }
 
     // ---- PcmChunk edge cases ----

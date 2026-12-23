@@ -217,8 +217,11 @@ ClientConfig {
 | `websocket` | —       | none  | Enables `ws://` transport |
 | `tls`       | —       | none  | Enables `wss://` transport (requires `websocket`) |
 | `resampler` | —       | none  | Sample rate conversion (rubato) |
+| `adaptive-resampling` | — | none | ALSA output-clocked adaptive resampling (PI ratio nudging); enable for `--player alsa` drift control |
 | `custom-protocol` | — | none | Custom binary messages (type 9+) |
 | `encryption` | — | none | ChaCha20-Poly1305 encrypted f32lz4 |
+
+Enable `adaptive-resampling` when you run `snapclient-rs` with `--player alsa` and want long-running clock-drift correction against the ALSA device clock. Keep it disabled for the classic fixed-ratio resampler path.
 
 ## Server Library API
 

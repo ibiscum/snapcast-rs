@@ -81,7 +81,7 @@ fn sample_i32_to_f32(sample: i32, bits_per_sample: u32) -> Result<f32> {
     Ok(sample as f32 / denom)
 }
 
-fn pcm_to_f32_bytes(pcm: &[u8], bits_per_sample: u32) -> Result<Vec<u8>> {
+fn pcm_to_f32_into(pcm: &[u8], bits_per_sample: u32, out: &mut Vec<u8>) -> Result<()> {
     if bits_per_sample == 0 || bits_per_sample > 32 {
         bail!("invalid bits_per_sample in FLAC stream: {bits_per_sample}");
     }
@@ -91,20 +91,47 @@ fn pcm_to_f32_bytes(pcm: &[u8], bits_per_sample: u32) -> Result<Vec<u8>> {
         bail!("invalid bytes_per_sample: 0");
     }
 
-    let mut out = Vec::with_capacity((pcm.len() / bytes_per_sample) * 4);
-    for sample in pcm.chunks_exact(bytes_per_sample) {
-        let mut value = 0i32;
-        for (i, &b) in sample.iter().enumerate() {
-            value |= (b as i32) << (8 * i);
+    out.clear();
+    out.reserve((pcm.len() / bytes_per_sample) * 4);
+    match bytes_per_sample {
+        2 => {
+            for sample in pcm.chunks_exact(2) {
+                let value = i16::from_le_bytes([sample[0], sample[1]]) as i32;
+                let f = sample_i32_to_f32(value, bits_per_sample)?;
+                out.extend_from_slice(&f.to_le_bytes());
+            }
         }
-        let storage_bits = (bytes_per_sample * 8) as u32;
-        if storage_bits < 32 && (value & (1 << (storage_bits - 1))) != 0 {
-            value |= !((1 << storage_bits) - 1);
+        3 => {
+            for sample in pcm.chunks_exact(3) {
+                let sign = if (sample[2] & 0x80) != 0 { 0xFF } else { 0x00 };
+                let value = i32::from_le_bytes([sample[0], sample[1], sample[2], sign]);
+                let f = sample_i32_to_f32(value, bits_per_sample)?;
+                out.extend_from_slice(&f.to_le_bytes());
+            }
         }
-        let f = sample_i32_to_f32(value, bits_per_sample)?;
-        out.extend_from_slice(&f.to_le_bytes());
+        4 => {
+            for sample in pcm.chunks_exact(4) {
+                let value = i32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
+                let f = sample_i32_to_f32(value, bits_per_sample)?;
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        _ => {
+            for sample in pcm.chunks_exact(bytes_per_sample) {
+                let mut value = 0i32;
+                for (i, &b) in sample.iter().enumerate() {
+                    value |= (b as i32) << (8 * i);
+                }
+                let storage_bits = (bytes_per_sample * 8) as u32;
+                if storage_bits < 32 && (value & (1 << (storage_bits - 1))) != 0 {
+                    value |= !((1 << storage_bits) - 1);
+                }
+                let f = sample_i32_to_f32(value, bits_per_sample)?;
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+        }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// FLAC audio decoder using flac-codec.
@@ -112,6 +139,8 @@ pub struct FlacDecoder {
     sample_format: SampleFormat,
     source_header: Vec<u8>,
     source_bits: u32,
+    decode_input_scratch: Vec<u8>,
+    pcm_scratch: Vec<u8>,
 }
 
 impl FlacDecoder {
@@ -123,6 +152,8 @@ impl FlacDecoder {
             sample_format: output_format,
             source_header: header_payload.to_vec(),
             source_bits: sf.bits().into(),
+            decode_input_scratch: Vec::new(),
+            pcm_scratch: Vec::new(),
         })
     }
 }
@@ -148,10 +179,13 @@ impl Decoder for FlacDecoder {
         let input: Cow<'_, [u8]> = if data.starts_with(b"fLaC") {
             Cow::Borrowed(data.as_slice())
         } else {
-            let mut prefixed = Vec::with_capacity(self.source_header.len() + data.len());
-            prefixed.extend_from_slice(&self.source_header);
-            prefixed.extend_from_slice(data);
-            Cow::Owned(prefixed)
+            self.decode_input_scratch.clear();
+            self.decode_input_scratch
+                .reserve(self.source_header.len() + data.len());
+            self.decode_input_scratch
+                .extend_from_slice(&self.source_header);
+            self.decode_input_scratch.extend_from_slice(data);
+            Cow::Borrowed(self.decode_input_scratch.as_slice())
         };
         let cursor = Cursor::new(input.as_ref());
         let mut reader = match FlacByteReader::<_, LittleEndian>::new(cursor) {
@@ -161,15 +195,15 @@ impl Decoder for FlacDecoder {
                 return Ok(false);
             }
         };
-        let mut pcm = Vec::new();
-        if let Err(error) = reader.read_to_end(&mut pcm) {
+        self.pcm_scratch.clear();
+        if let Err(error) = reader.read_to_end(&mut self.pcm_scratch) {
             tracing::warn!(codec = "flac", error = %error, "decode failed for FLAC chunk");
             return Ok(false);
         }
-        if pcm.is_empty() {
+        if self.pcm_scratch.is_empty() {
             return Ok(false);
         }
-        *data = pcm_to_f32_bytes(&pcm, self.source_bits)?;
+        pcm_to_f32_into(&self.pcm_scratch, self.source_bits, data)?;
         Ok(true)
     }
 
@@ -343,7 +377,10 @@ mod tests {
         h[20] &= 0xFE;
         h[21] &= 0x0F;
         let err = parse_streaminfo(&h).unwrap_err();
-        assert!(err.to_string().contains("bits per sample must be in 4..=32"));
+        assert!(
+            err.to_string()
+                .contains("bits per sample must be in 4..=32")
+        );
     }
 
     #[test]
@@ -503,6 +540,69 @@ mod tests {
             decoded_samples > 0,
             "expected decoded audio from rusty_flac frames"
         );
+    }
+
+    #[test]
+    fn decode_prefixed_stream_does_not_use_header_scratch() {
+        let header = CodecHeader {
+            codec: "flac".into(),
+            payload: flac_header_48000_32_2(),
+        };
+        let mut dec = create(&header).unwrap();
+        let input = [123_i32, -456, 789, -1011];
+        let mut data = header.payload.clone();
+        data.extend_from_slice(&encode_flac_frames(48_000, 2, 32, &input));
+
+        assert!(dec.decode(&mut data).unwrap());
+        assert_eq!(dec.decode_input_scratch.len(), 0);
+    }
+
+    #[test]
+    fn decode_nonprefixed_micro_loop_reuses_scratch_capacities() {
+        let header = CodecHeader {
+            codec: "flac".into(),
+            payload: flac_header_48000_32_2(),
+        };
+        let mut dec = create(&header).unwrap();
+
+        let input = [0_i32, i32::MAX, i32::MIN + 1, 123_456_789];
+        let payload = encode_flac_frames(48_000, 2, 32, &input);
+        let mut data = payload.clone();
+
+        let mut prefixed_cap = 0usize;
+        let mut pcm_cap = 0usize;
+        let mut out_cap = 0usize;
+        for _ in 0..200 {
+            data.clear();
+            data.extend_from_slice(&payload);
+            assert!(dec.decode(&mut data).unwrap());
+            assert_eq!(data.len(), input.len() * 4);
+
+            if prefixed_cap == 0 {
+                prefixed_cap = dec.decode_input_scratch.capacity();
+                pcm_cap = dec.pcm_scratch.capacity();
+                out_cap = data.capacity();
+                assert!(prefixed_cap >= header.payload.len() + payload.len());
+                assert!(pcm_cap > 0);
+                assert!(out_cap >= data.len());
+            } else {
+                assert_eq!(
+                    dec.decode_input_scratch.capacity(),
+                    prefixed_cap,
+                    "prefixed input scratch capacity should remain stable"
+                );
+                assert_eq!(
+                    dec.pcm_scratch.capacity(),
+                    pcm_cap,
+                    "decoded PCM scratch capacity should remain stable"
+                );
+                assert_eq!(
+                    data.capacity(),
+                    out_cap,
+                    "output buffer capacity should remain stable"
+                );
+            }
+        }
     }
 
     #[test]

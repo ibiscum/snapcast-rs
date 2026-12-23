@@ -15,6 +15,7 @@ use crate::double_buffer::DoubleBuffer;
 pub struct TimeProvider {
     diff_buffer: DoubleBuffer,
     diff_to_server_usec: AtomicI64,
+    last_median_usec: i64,
     last_sync: Option<Instant>,
 }
 
@@ -30,6 +31,7 @@ impl TimeProvider {
         Self {
             diff_buffer: DoubleBuffer::new(200),
             diff_to_server_usec: AtomicI64::new(0),
+            last_median_usec: 0,
             last_sync: None,
         }
     }
@@ -41,7 +43,7 @@ impl TimeProvider {
     pub fn set_diff(&mut self, c2s: &Timeval, s2c: &Timeval) {
         let diff_usec = (c2s.to_usec() - s2c.to_usec()) / 2;
         tracing::trace!(diff_usec, "set_diff");
-        self.record_sample(diff_usec, Instant::now());
+        self.record_sample_now(diff_usec);
     }
 
     /// Set the time diff directly in milliseconds, truncated to whole microseconds.
@@ -51,7 +53,7 @@ impl TimeProvider {
             tracing::warn!(ms, "ignoring invalid clock offset");
             return;
         };
-        self.record_sample(usec, Instant::now());
+        self.record_sample_now(usec);
     }
 
     fn ms_to_usec_i64(ms: f64) -> Option<i64> {
@@ -71,6 +73,11 @@ impl TimeProvider {
         Some(truncated as i64)
     }
 
+    #[inline]
+    fn record_sample_now(&mut self, usec: i64) {
+        self.record_sample(usec, Instant::now());
+    }
+
     fn record_sample(&mut self, usec: i64, now: Instant) {
         if let Some(last) = self.last_sync
             && now.duration_since(last) > Duration::from_secs(60)
@@ -80,14 +87,23 @@ impl TimeProvider {
         }
         self.last_sync = Some(now);
 
-        self.diff_buffer.add(usec);
-        let median = self.diff_buffer.median_simple();
-        self.diff_to_server_usec.store(median, Ordering::Relaxed);
+        let median = if self.diff_buffer.is_empty() {
+            self.diff_buffer.add(usec);
+            usec
+        } else {
+            self.diff_buffer.add(usec);
+            self.diff_buffer.median_simple()
+        };
+        if median != self.last_median_usec {
+            self.last_median_usec = median;
+            self.diff_to_server_usec.store(median, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn reset(&mut self) {
         self.diff_buffer.clear();
         self.last_sync = None;
+        self.last_median_usec = 0;
         self.diff_to_server_usec.store(0, Ordering::Relaxed);
     }
 
@@ -218,6 +234,33 @@ mod tests {
         let ms = (i64::MIN as f64) / 1_000.0;
         tp.set_diff_ms(ms);
         assert_eq!(tp.diff_to_server_usec(), i64::MIN);
+    }
+
+    #[test]
+    fn set_diff_ms_rejects_i64_max_boundary() {
+        let mut tp = TimeProvider::new();
+        tp.set_diff_ms(1.0);
+        let last = tp.last_sync;
+
+        let ms = (i64::MAX as f64) / 1_000.0;
+        tp.set_diff_ms(ms);
+        assert_eq!(tp.diff_to_server_usec(), 1_000);
+        assert_eq!(tp.last_sync, last);
+        assert_eq!(tp.diff_buffer.len(), 1);
+    }
+
+    #[test]
+    fn reset_clears_estimate_and_history() {
+        let mut tp = TimeProvider::new();
+        tp.set_diff_ms(7.5);
+        assert_eq!(tp.diff_to_server_usec(), 7_500);
+        assert_eq!(tp.diff_buffer.len(), 1);
+        assert!(tp.last_sync.is_some());
+
+        tp.reset();
+        assert_eq!(tp.diff_to_server_usec(), 0);
+        assert_eq!(tp.diff_buffer.len(), 0);
+        assert!(tp.last_sync.is_none());
     }
 
     #[test]

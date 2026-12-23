@@ -44,6 +44,7 @@ This matrix is derived from each crate's `[features]` section and shows what eac
 | `websocket` | — | — | `snapcast-client/websocket` |
 | `tls` | — | — | `snapcast-client/tls` |
 | `resampler` | — | — | `snapcast-client/resampler` |
+| `adaptive-resampling` | `resampler` | — | `snapcast-client/adaptive-resampling` |
 | `custom-protocol` | — | — | `snapcast-client/custom-protocol` |
 | `encryption` | — | — | `snapcast-client/encryption` |
 
