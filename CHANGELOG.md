@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.19.0-ibiscum.1]
+
 ### Bug Fixes
 
 * **snapclient-rs:** activate feature-gated adaptive resampling on the CPAL playback path (not only ALSA), keep fixed resampling as the `resampler` fallback when `adaptive-resampling` is disabled, and avoid feature-combination dead-code warnings
