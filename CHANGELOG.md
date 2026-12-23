@@ -1,5 +1,145 @@
 # Changelog
 
+## [Unreleased]
+
+### Bug Fixes
+
+* **snapclient-rs:** activate feature-gated adaptive resampling on the CPAL playback path (not only ALSA), keep fixed resampling as the `resampler` fallback when `adaptive-resampling` is disabled, and avoid feature-combination dead-code warnings
+* **snapclient-rs:** make ALSA direct-device playback robust by auto-negotiating output format (`FLOAT_LE` -> `S32_LE` -> `S16_LE`), preferring `S32_LE` over `S16_LE` when float is unsupported, and converting f32 mix output to the negotiated integer format before write
+* **snapclient-rs:** make `--mixer` mode parsing case-insensitive again (`software|hardware|script|none`) and add regression coverage for mixed-case mode names with parameters
+* **snapclient-rs:** harden CLI mixer parsing by tolerating whitespace around `--mixer <mode>:<param>`, include `feature=adaptive-resampling` in `--version` compile-time option reporting, and simplify legacy host/port fallback handling without changing behavior
+* **snapclient-rs:** make `--logfilter` parsing more consistent by treating a single level token (for example `info`) as `*:info`, rejecting empty tags (`:info`) with explicit diagnostics, and adding targeted logging regressions
+* **snapclient-rs:** preserve explicit/unknown `--logfilter` target casing while keeping alias matching case-insensitive, reduce per-directive lowercase allocations in log-filter normalization, and document the full built-in log-tag alias table
+* **snapclient-rs:** normalize `--list --player` backend names case-insensitively (`cpal`/`alsa`/`coreaudio`) so uppercase aliases do not trigger inconsistent "Unknown player" fallback notices
+* **snapclient-rs:** optimize startup/listing internals by avoiding temporary startup endpoint string formatting, moving `ClientSettings` fields into `ClientConfig` with fewer clones, deduplicating mDNS browse shutdown cleanup, and avoiding repeated CPAL device-id lookups during Linux device listing
+* **snapclient-rs:** align ALSA hardware-mixer fallback selection with documented priority (`Master` → `Speaker` → `PCM` → `Headphone`) and make control-name matching case-insensitive when selecting requested mixer controls
+* **snapclient-rs:** keep `Digital` in ALSA hardware-mixer fallback candidates (for cards exposing digital-only controls), update documented fallback order to include it (`Master` → `Speaker` → `Digital` → `PCM` → `Headphone`), and add regression coverage
+* **snapcast-proto/tests:** add BaseMessage-header regression coverage that `read_from` preserves declared payload sizes verbatim (including `u32::MAX`), keeping size-limit enforcement responsibility in upper-layer payload decoders
+* **snapcast-proto:** add `BaseMessage::from_slice` for efficient header decoding from contiguous frame buffers (without requiring a caller-managed reader), with regression coverage for trailing-byte acceptance and short-header IO errors
+* **snapcast-proto/tests:** strengthen `ClientInfo` payload regressions by covering missing-required-field permutations, wrong JSON field types, and strict reader consumption that leaves trailing bytes untouched for subsequent frame parsing
+* **snapcast-proto:** improve `ClientInfo` payload ergonomics and hot-path reuse by deriving `Eq`, adding `from_slice` for contiguous length-prefixed payload decoding, and adding `to_wire_bytes` so callers can serialize once and reuse bytes for size/write paths; include focused regressions for byte-equivalence and trailing/short slice behavior
+* **snapcast-proto:** align `CodecHeader` payload ergonomics with other message payloads by adding `from_slice` and `to_wire_bytes`, reusing serialized bytes in `write_to`, and adding regressions for byte-equivalence plus trailing/short slice decode behavior
+* **snapcast-proto:** keep `CodecHeader::to_wire_bytes` convenience while restoring `CodecHeader::write_to` direct streaming writes to avoid temporary buffer allocation on hot writer paths
+* **snapcast-proto:** align `Error` payload ergonomics with other message payloads by adding `from_slice` and `to_wire_bytes`, plus regressions for byte-equivalence, trailing-byte reader boundaries, short-slice decode errors, and writer IO-error propagation
+* **snapcast-proto:** micro-optimize `Error` payload encoding by preallocating exact wire-size capacity in `to_wire_bytes` and sharing one internal write path between `write_to` and `to_wire_bytes` to prevent encode-path drift
+* **snapcast-proto:** enforce `BaseMessage.size` ↔ provided payload-length consistency in message-factory deserialization (new explicit `PayloadSizeMismatch` error), with regressions for strict and non-strict decode paths
+* **snapcast-proto:** optimize and deduplicate message-factory payload handling by centralizing payload wire-size/encode dispatch on `MessagePayload`, preallocating payload buffers in `serialize` from computed wire size, and using `from_slice` fast paths for non-strict decode on payload types that support it
+* **snapcast-proto:** align `Hello` payload ergonomics with other message payload types by adding `from_slice` and `to_wire_bytes`, with regressions for byte-equivalence, trailing-byte acceptance, short-slice IO errors, and reader-consumption boundaries
+* **snapcast-proto:** micro-optimize `Hello` payload handling by preallocating exact wire-size capacity in `to_wire_bytes` and adding a borrowed `unique_id_cow` path to avoid allocation when `instance == 1`
+* **snapcast-proto:** tighten `message::mod` consistency around message-type mapping and custom protocol edges by asserting the 8/9 boundary behavior in tests and adding explicit `CustomMessage::new(9, ..)` regression coverage
+* **snapcast-proto:** align `ServerSettings` payload ergonomics with other JSON message payloads by adding `from_slice` and `to_wire_bytes`, with regressions for byte-equivalence, trailing-byte acceptance, short-slice IO errors, and reader-consumption boundaries
+* **snapcast-proto:** micro-optimize `ServerSettings::to_wire_bytes` by preallocating exact wire-size capacity before JSON framing to reduce transient reallocations
+* **snapcast-proto:** align `Time` payload ergonomics with other message payloads by adding `from_slice` and `to_wire_bytes`, with regressions for byte-equivalence, trailing-byte acceptance, short-slice IO errors, and reader-consumption boundaries
+* **snapcast-proto:** simplify `Time` default construction by deriving `Default` and reusing it in `Time::new`, removing redundant manual default implementation without behavior changes
+* **snapcast-proto:** align `WireChunk` payload ergonomics with other message payloads by adding `from_slice` and `to_wire_bytes`, with regressions for byte-equivalence, trailing-byte acceptance, short-slice IO errors, and reader-consumption boundaries
+* **snapcast-proto:** tighten `message::wire` consistency by clarifying module scope docs (including JSON helpers) and adding regressions that `read_json` preserves trailing bytes and `write_json` correctly propagates writer I/O failures
+* **snapcast-proto:** micro-optimize `message::wire::write_json` by serializing via `serde_json::to_vec` and writing bytes directly (same wire format), with a regression to lock byte-for-byte equivalence against `write_string(serde_json::to_string(...))`
+* **snapcast-proto:** strengthen `f32lz4` wire/crypto contract regressions by asserting exact magic/marker bytes, PSK sensitivity for HKDF key derivation, and precise nonce/ciphertext section splitting for encrypted chunks
+* **snapcast-proto:** tighten top-level crate contract regressions in `lib.rs` by asserting stable protocol/default identity constants (versions, bind/mdns/client/server/default PSK) and ensuring encrypted codec alias stays distinct from plain `f32lz4`
+* **snapcast-proto:** optimize `lib.rs` default sample-format contract test by removing `format!` allocation and validating `DEFAULT_SAMPLE_FORMAT_STRING` via parsed components against `DEFAULT_SAMPLE_FORMAT`
+* **snapcast-proto:** strengthen `SampleFormat` parsing/math regressions by asserting per-field `0`/`*` equivalence, negative-number parse errors, and explicit `is_initialized` behavior when any single field is non-zero
+* **snapcast-proto:** micro-optimize `SampleFormat::from_str` by replacing `split(...).collect::<Vec<_>>()` with iterator-based parsing to avoid temporary allocation while preserving existing parse/error behavior
+* **snapcast-proto:** strengthen `status` regressions by covering case-insensitive known `StreamStatus` deserialization, `Snapserver::default` protocol-version contract, and full legacy snake_case alias parsing for `StreamProperties` capability fields
+* **snapcast-proto:** micro-optimize `StreamStatus` deserialization by decoding status text as `Cow<'_, str>` instead of owned `String`, avoiding allocation on common serde paths while preserving mapping behavior
+* **snapcast-proto:** strengthen monotonic clock regressions in `time.rs` by adding an explicit advancement test (`now_usec` increases over short real-time intervals) in addition to non-decreasing checks
+* **snapcast-proto:** strengthen `Timeval` regressions in `types.rs` by asserting reader boundary behavior (trailing bytes remain unread) and valid `from_usec` i32-second boundary round-trips at max/min accepted microsecond values
+* **snapcast-proto:** apply `Timeval` micro-optimizations in `types.rs` by inlining tiny hot-path helpers (`from_usec`, `to_usec`, `read_from`, `write_to`) and using `i64::from(...)` conversions for arithmetic consistency
+* **snapcast-proto:** strengthen property coverage in `tests/prop_messages.rs` by asserting that `factory::deserialize` always returns explicit `PayloadSizeMismatch` errors when header-declared payload size differs from actual bytes
+* **snapcast-proto:** reduce maintenance risk in `tests/prop_messages.rs` by factoring repeated `MessagePayload` variant assertions into one helper macro while keeping property behavior unchanged
+* **snapcast-proto:** strengthen property coverage in `tests/prop_sample_format.rs` by asserting per-field `0`/`*` sentinel equivalence for `rate`, `bits`, and `channels` across randomized valid triplets
+* **snapcast-proto:** reduce maintenance duplication in `tests/prop_sample_format.rs` by introducing a shared parse-success helper used across wildcard/zero and decimal-triplet property assertions
+* **snapcast-proto:** tune `prop_sample_format` generators for faster property runs by reweighting common decimal/wildcard cases and reducing expensive unicode/signed token lengths while preserving malformed-edge coverage branches
+* **snapcast-proto:** strengthen `prop_wire` framing invariants by asserting both `deserialize` and `deserialize_strict` return explicit `PayloadSizeMismatch` errors whenever `BaseMessage.size` differs from supplied payload length
+* **snapcast-proto:** reduce maintenance duplication in `tests/prop_wire.rs` by introducing a shared payload-variant assertion macro and using it across repeated frame round-trip checks (`Time`, `CodecHeader`, `Error`, `WireChunk`)
+* **snapcast-client:** reduce per-frame allocation churn in TCP receive decoding by reusing `FrameReader` payload storage across frames, and avoid temporary address-string allocation on connect by using tuple-based `TcpStream::connect`
+* **snapcast-client:** simplify WS binary-frame decoding by delegating full payload-size/consumption validation to `factory::deserialize_strict`, removing duplicated manual payload-length checks in the websocket receive path
+* **snapcast-client:** cache built rustls `ClientConfig` in WSS connections so reconnects reuse loaded native/PEM trust material instead of rebuilding TLS config on every `connect`
+* **snapcast-client:** optimize F32LZ4 decode hot path by reusing an internal decompression scratch buffer across chunks (instead of allocating a fresh output buffer per decode), with regression coverage for mixed chunk sizes and capacity stability
+* **snapcast-client:** optimize FLAC decode hot paths by precomputing PCM→f32 scaling once per decode, writing converted samples into pre-sized output buffers, and simplifying decode-input selection to direct slices (no `Cow`), with targeted regressions for output overwrite/length and trailing-partial-byte handling
+* **snapcast-client:** micro-optimize RIFF parsing in the PCM decoder by using fixed-size chunk extraction for per-chunk headers/`fmt` bodies, switching odd-chunk checks to `is_multiple_of`, and aligning `PcmDecoder::new` with `Default` construction
+* **snapcast-client:** simplify null decoder internals by aligning constructor/default usage, relying on the decoder trait’s default PCM output encoding, and keeping passthrough-empty regression assertions in `assert_eq!` style
+* **snapcast-client:** optimize Opus decode hot path by reusing the caller-provided output buffer instead of allocating a fresh output vector per frame, and cache channel count in decoder state to avoid repeated channel conversions during decode
+* **snapcast-client:** optimize Vorbis decode hot path by reusing interleaved f32 scratch/output buffers across packets, and simplify header parsing ownership by returning `SampleFormat` from the parser while attaching header bytes as decoder `extra_data` at construction; include focused capacity-stability regressions for successful decode loops
+* **snapcast-client:** simplify configuration model maintenance by deriving structural equality for nested settings types, reducing clone-regression assertions to whole-struct equality, and centralizing repeated default literals for `ClientSettings`/`PcmDevice`
+* **snapcast-client:** optimize controller wire-chunk handling by moving decoded payload bytes directly into stream chunks (avoiding per-chunk data cloning) and skipping PCM→f32 conversion when the audio frame channel is already full, with focused regression coverage for full-queue behavior
+* **snapcast-client:** optimize encrypted chunk decrypt hot paths by adding `ChunkDecryptor::decrypt_into` for caller-managed output-buffer reuse with early minimum-length rejection, and switch F32LZ4 decryption to reuse decoder-owned decrypt scratch storage; include focused regressions for decrypt-into output/capacity behavior
+* **snapcast-client:** optimize `DoubleBuffer` median hot paths by using `select_nth_unstable` for simple/fallback median selection (`mean_count <= 1` or insufficient samples) while retaining full-sort behavior only for centered-window mean calculations
+* **snapcast-client:** optimize resampler decode hot paths by dispatching to mode-specific decode loops (avoiding per-sample mode branching), using precomputed normalization scales for integer PCM decode, and micro-cleaning SPSC bridge block resize calls to run only when buffer length actually differs
+* **snapcast-client:** optimize stream playback hot paths by caching stream frame-size/sample-rate geometry, caching per-chunk complete-frame counts, and deduplicating chunk-read loops behind one internal helper used by normal and correction scratch reads; include focused regressions for trailing-byte frame accounting and cached geometry invariants
+* **snapcast-client:** simplify `TimeProvider` hot-path state updates by introducing a shared sync-history expiry constant, unifying sample insertion/median derivation into one path, and using the atomic diff value as the single source of truth for conditional median-store updates
+* **snapcast-client/tests:** improve ignored snapserver integration tests by using unique temp FIFO/config paths per run, replacing fixed startup sleeps with bounded TCP readiness polling, and deduplicating repeated hello/recv setup through shared async helpers
+* **snapcast-client/tests:** optimize codec-header property fuzz throughput by replacing uniform 0..4KiB payload sizing with weighted 0..2KiB buckets plus parser-boundary lengths (RIFF/Ogg/STREAMINFO/Opus cut points), while preserving arbitrary-byte coverage and prefix-forced deep parse paths
+
+### Documentation
+
+* **docs:** add setup troubleshooting guidance for ALSA soundcard/mixer selection on Intel PCH analog output, including recommended `plughw:CARD=PCH,DEV=0` + hardware-mixer fallback order (`Master` → `Speaker` → `Digital` → `PCM` → `Headphone`), a dedicated mixer-mode section (`software`/`hardware`/`none`), a Snapweb checklist for group assignment, mute/volume, and active stream/source selection, and a concise note on when to enable `resampler` vs `adaptive-resampling`
+* **docs:** extend the snapclient profiling runbook (`docs/snapclient-profiling.md`) with concrete flamegraph generation from recorded perf captures (`perf.data.1`/`perf.data.2`), include resulting SVG artifacts in `docs/` (`docs/flamegraph-plughw.svg`/`docs/flamegraph-hw.svg`) with inline display, add inline display for the new prebuilt-binary run artifact (`docs/flamegraph-hw-new.svg`), and document exact `perf report`/`perf diff` analysis commands plus quick-readout and ranked optimization recommendations for `perf-hw-new.data`
+
+## [0.18.0-ibiscum.2]
+
+### Features
+
+* **snapcast-server/snapserver-rs:** add a feature-gated `rusty_flac` backend exposed as `--codec flac-rusty` (wire codec negotiation remains `flac`), including encoder selection wiring and compile-time feature forwarding
+
+### Bug Fixes
+
+* **snapcast-client:** make FLAC chunk decoding compatible with `rusty_flac` frame streams by decoding chunk payloads through `flac-codec` file-mode decode with the negotiated STREAMINFO header, and add focused regression coverage for streaming `rusty_flac` frame chunks
+* **build:** refresh workspace dependency floor constraints and lockfile to current Rust 1.100.1-compatible releases, including breaking dependency-line bumps (`mdns-sd 0.23.1`, `rtrb 0.4.1`, `rusty_flac 0.7.0`, `tower-http 0.7.1`) plus patch/minor updates (`tokio 1.55.0`, `serde 1.0.230`, `socket2 0.6.7`)
+* **snapcast-server:** restore encoder trait buffering metadata support (`pending_frames`) and first-sample timestamp backdating helper used by stream chunk emission, with regression tests for offset and saturation behavior
+* **tests:** fix duplicate `mod tests` collisions in `snapcast-server`/`snapcast-proto` and remove an obsolete stream-status serde expectation so test modules compile consistently
+* **build:** fix workspace internal crate resolution for prerelease versioning by aligning internal dependency versions with `0.18.0-ibiscum.2` and restoring workspace-path wiring for `snapcast-proto` in server/client crates
+* **snapcast-client/tests:** add regression coverage that `send_request` fails with an explicit backlog-full error after buffering 64 non-matching replies, while preserving buffered message order for subsequent `recv` calls
+* **snapcast-client/tests:** add websocket regression coverage that rejects frames whose header declares payload size above `DEFAULT_MAX_PAYLOAD_SIZE` (even when the websocket message itself fits the transport size limit)
+* **snapcast-client/tests:** add WSS TLS-config regressions for empty PEM certificate files, ensuring explicit `no certificates found` failures for both server-CA and client-certificate-chain inputs
+* **snapcast-client/tests:** add F32LZ4 decoder regressions for invalid encryption marker rejection and missing decoded-size-prefix chunk rejection, preserving prior decoder state/input on failure
+* **snapcast-client/tests:** add FLAC decoder regression coverage that failed `set_header` reconfiguration preserves the previously active decoder state for subsequent chunk decoding
+* **snapcast-client:** align FLAC STREAMINFO validation with the codec spec by rejecting invalid `bits_per_sample` values outside `4..=32`, with regression coverage for malformed 1-bit headers
+* **snapcast-client/tests:** add PCM RIFF parser regression coverage for odd-sized chunk handling when the required padding byte is missing
+* **snapcast-client:** resolve Opus decoder header-format inconsistency by rejecting pseudo-headers that declare non-16-bit samples (decoder output is PCM16), with regression coverage
+* **snapcast-client:** tighten Vorbis identification-header validation by rejecting non-zero Vorbis version values and align decoder docs with f32 output behavior
+* **snapcast-client:** fix controller 24-bit PCM-to-f32 conversion to honor the protocol’s padded 4-byte sample layout and ignore noisy padded high bytes, with regression coverage
+* **snapcast-client/tests:** fix encryption-gated crypto test helper by removing an undeclared/unused `AtomicU64` reference so `--features encryption` test builds compile and execute
+* **snapcast-client/tests:** add double-buffer regression coverage that `median` fallback paths (`mean_count` 0/1/>len) keep using the documented upper-middle value for even-length samples
+* **snapcast-client/tests:** add run-loop regression coverage that canceling an in-progress `run()` still consumes the one-shot run slot (`run() already called` on next invocation)
+* **snapcast-client:** update WSS TLS configuration to non-deprecated rustls provider/config builders (`builder_with_provider` + aws-lc-rs provider) and remove deprecated ring-provider test setup warnings
+* **snapcast-client:** align stream hard-sync docs with implemented multi-threshold retrigger logic and add regression coverage that full-silence hard-sync keeps hard-sync mode active without consuming chunk frames
+* **snapcast-client:** optimize stream correction/hard-sync hot paths by caching mini-median per call, reducing repeated hard-sync chunk computations, adding ±1 correction fast paths, and avoiding `read_with_correction` scratch-buffer moves; add focused correction micro-regression coverage for progress and scratch-capacity stability
+* **snapcast-client:** optimize resampler hot paths by deduplicating PCM decode logic across fixed/adaptive paths, precomputing decode mode once per call, replacing per-sample output-byte extension with pre-sized writes, removing extra SPSC bridge block copy, and adding micro-loop regressions for output/scratch capacity stability
+* **snapcast-client/tests:** add `TimeProvider` regressions for reset-state clearing and explicit `set_diff_ms` rejection at the `i64::MAX` boundary (matching documented exclusive upper-bound behavior)
+* **snapcast-client:** optimize `TimeProvider` hot path by centralizing sample recording timestamps, fast-pathing first-sample median updates, and skipping redundant atomic writes when the computed median is unchanged
+* **snapcast-client:** optimize FLAC decoder hot paths by reusing header-prefix and decoded-PCM scratch buffers, converting PCM→f32 directly into caller-provided output storage, adding 16/24/32-bit fast-path sample conversion, and adding micro-loop regressions for decode scratch/output capacity stability
+* **snapcast-tests:** add feature-gated end-to-end audio round-trip coverage for server codec `flac-rusty` to verify server/client interoperability in the integration harness
+* **snapserver-rs:** make librespot source validation and metadata parsing consistent by rejecting partial credentials (`username`/`password` must be provided together), restricting track-title extraction to `librespot_playback::player` loaded lines, trimming extracted titles, and adding targeted regression tests
+* **snapserver-rs:** make shared stream PCM pumping surface non-EOF read failures with explicit warnings (while keeping EOF restart behavior), and add regression tests for chunk payload forwarding, timestamp-step consistency, and paced first-chunk emission semantics
+* **snapserver-rs:** harden pipe-stream chunk sizing by rejecting `usize` overflow instead of saturating to a misleading size, and add regression tests for overflow and zero-frame-size validation
+* **snapserver-rs:** harden process-stream chunk sizing by rejecting `usize` overflow instead of saturating to a misleading size, and add regression tests for overflow and zero-frame-size validation
+* **snapserver-rs:** harden TCP-stream chunk sizing by rejecting `usize` overflow instead of saturating to a misleading size, and add regression tests for overflow and zero-frame-size validation
+* **snapserver-rs:** harden stream URI parsing by rejecting malformed query tokens that are not `key=value`, and fix percent-decoding to validate UTF-8 so non-ASCII path/query values decode correctly
+* **snapserver-rs:** harden stream URI query parsing by percent-decoding parameter keys consistently with values and rejecting empty keys, with regression tests for encoded keys and malformed `=value` tokens
+* **snapserver-rs:** harden AirPlay chunk-parameter computation by centralizing validation and checked arithmetic, and add regression tests for invalid formats, upper-bound behavior, and expected 20ms chunk sizing
+* **snapserver-rs:** harden file-stream chunk parameter math by rejecting chunk-size and pacing-duration overflows (instead of saturating), and add regression tests for zero frame size plus architecture-aware upper-bound behavior
+* **snapserver-rs:** make bearer-header parsing standards-aligned by accepting case-insensitive `Bearer` schemes with flexible whitespace while still rejecting missing/extra authorization parts, with focused auth regression tests
+* **snapserver-rs:** make stream config source parsing consistent by trimming source values and ignoring blank `source` entries, so empty values do not override defaults, with regression tests for blank/mixed source lists
+* **snapserver-rs:** make TCP control JSON-RPC unknown-method handling notification-safe by only replying with `Method not found` when a request id is present, with regression tests for missing and explicit `null` ids
+* **snapserver-rs:** align HTTP/WebSocket unknown-method handling with JSON-RPC notification semantics by emitting `Method not found` only when request ids are present, with regression tests for missing and explicit `null` ids
+* **snapserver-rs:** make JSON-RPC required-string parameter errors precise by distinguishing missing fields from wrong-typed values (`invalid '<field>': expected string`), with regression tests for non-string `id` and `token` inputs
+* **snapserver-rs:** harden startup stream chunk sizing by validating computed non-FLAC 20ms frame counts before reader startup (rejecting too-low sample rates and overflow), with unit tests for FLAC fixed sizing, standard PCM sizing, and low-rate rejection
+* **snapserver-rs:** make `Server.OnUpdate` notification params consistently object-shaped by coercing non-object status payloads to `{}`, with regression coverage for null-status fallback
+* **snapclient-rs:** harden 24-bit PCM playback conversion by decoding only the packed low 24 bits (ignoring noisy padded high bytes) before normalization, with a regression test proving padded-byte invariance
+* **snapclient-rs:** make URL host parsing consistent by rejecting whitespace in host tokens (including scoped IPv6 zone identifiers), with focused regression tests for malformed host inputs
+* **snapclient-rs:** align deprecated `--host` validation with URL host parsing by rejecting whitespace-containing host values, with regression coverage for malformed legacy host inputs
+* **snapclient-rs:** make `file:<path>` log-sink handling consistent by trimming sink-path whitespace before opening the file, with regression coverage for whitespace-padded sink values
+* **snapclient-rs:** make Linux `--list` fallback behavior explicit by reporting that `--player alsa` listing still uses CPAL devices (same as unknown backends), with unit coverage for fallback diagnostics
+* **snapclient-rs:** make mixer backend parsing consistent by treating mode names case-insensitively (`software|hardware|script|none`), with regression coverage for mixed-case mode inputs
+* **snapclient-rs:** make shutdown signal integration expectations consistent across startup phases by requiring clean exits after handshake begins while accepting signal-terminated exits before first connection, with regression coverage for both `SIGINT` and `SIGTERM`
+* **snapclient-rs:** add feature-gated (`adaptive-resampling`) ALSA output-driven adaptive resampling with fixed-period `rubato::FixedAsync::Output`, conservative PI ratio nudging (deadband, integral clamp, ±100 ppm clamp), and regressions for ratio clamp/deadband behavior
+
+### Documentation
+
+* update FLAC encoder evaluation with measured three-candidate (`flacenc`, `oxideav-flac`, `rusty_flac`) results and current repo integration status for `rusty_flac`
+* document a dedicated friendly-fork sync flow for merging `upstream/main` into `origin/develop`
+* document when to enable `adaptive-resampling` (`--player alsa` drift-control use case) and add the feature to the cargo feature matrix
+
 ## [0.19.0](https://github.com/metaneutrons/snapcast-rs/compare/v0.18.0...v0.19.0) (2026-12-06)
 
 ### Features

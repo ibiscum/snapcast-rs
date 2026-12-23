@@ -47,15 +47,24 @@ pub fn start(
         volume: &volume,
         normalize,
         autoplay,
-    });
+    })?;
 
     let frame_size = format.frame_size() as usize;
-    ensure!(format.rate() > 0, "librespot stream requires sample rate > 0");
-    ensure!(frame_size > 0, "librespot stream requires non-zero frame size");
+    ensure!(
+        format.rate() > 0,
+        "librespot stream requires sample rate > 0"
+    );
+    ensure!(
+        frame_size > 0,
+        "librespot stream requires non-zero frame size"
+    );
     let chunk_bytes = (format.rate() as usize * frame_size * 20) / 1000;
     ensure!(chunk_bytes > 0, "librespot stream chunk size must be > 0");
     let chunk_frames = chunk_bytes / frame_size;
-    ensure!(chunk_frames > 0, "librespot stream chunk frames must be > 0");
+    ensure!(
+        chunk_frames > 0,
+        "librespot stream chunk frames must be > 0"
+    );
 
     Ok(tokio::spawn(async move {
         let mut ts = ChunkTimestamper::new(format.rate());
@@ -114,7 +123,7 @@ fn parse_bool_param(uri: &StreamUri, key: &str, default: bool) -> Result<bool> {
     }
 }
 
-fn build_librespot_args(input: LibrespotArgInputs<'_>) -> (Vec<String>, Vec<String>) {
+fn build_librespot_args(input: LibrespotArgInputs<'_>) -> Result<(Vec<String>, Vec<String>)> {
     let mut args = vec![
         "--name".into(),
         input.devicename.into(),
@@ -142,7 +151,9 @@ fn build_librespot_args(input: LibrespotArgInputs<'_>) -> (Vec<String>, Vec<Stri
             "******".into(),
         ]);
     } else if !input.username.is_empty() || !input.password.is_empty() {
-        tracing::warn!("Ignoring partial librespot credentials: both username and password are required");
+        anyhow::bail!(
+            "invalid librespot credentials: both username and password must be provided together"
+        );
     }
 
     if !input.cache.is_empty() {
@@ -157,16 +168,20 @@ fn build_librespot_args(input: LibrespotArgInputs<'_>) -> (Vec<String>, Vec<Stri
         args.extend(["--autoplay".into(), "on".into()]);
         log_args.extend(["--autoplay".into(), "on".into()]);
     }
-    (args, log_args)
+    Ok((args, log_args))
 }
 
 fn parse_librespot_loaded_title(line: &str) -> Option<String> {
-    let start = line.find('<')?;
-    let end = line[start + 1..].find('>')? + start + 1;
-    if !line.contains("ms) loaded") || start >= end {
+    if !line.contains("librespot_playback::player") || !line.contains("ms) loaded") {
         return None;
     }
-    let title = &line[start + 1..end];
+
+    let start = line.find('<')?;
+    let end = line[start + 1..].find('>')? + start + 1;
+    if start >= end {
+        return None;
+    }
+    let title = line[start + 1..end].trim();
     if title.is_empty() {
         None
     } else {
@@ -210,14 +225,15 @@ mod tests {
             volume: "100",
             normalize: false,
             autoplay: false,
-        });
+        })
+        .unwrap();
         assert!(args.windows(2).any(|w| w == ["--password", "secret"]));
         assert!(log_args.windows(2).any(|w| w == ["--password", "******"]));
     }
 
     #[test]
-    fn build_librespot_args_ignores_partial_credentials() {
-        let (args, log_args) = build_librespot_args(LibrespotArgInputs {
+    fn build_librespot_args_rejects_partial_credentials() {
+        let err = build_librespot_args(LibrespotArgInputs {
             devicename: "Snapcast",
             bitrate: "320",
             username: "alice",
@@ -226,9 +242,9 @@ mod tests {
             volume: "100",
             normalize: false,
             autoplay: false,
-        });
-        assert!(!args.iter().any(|a| a == "--username" || a == "--password"));
-        assert!(!log_args.iter().any(|a| a == "--username" || a == "--password"));
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("must be provided together"));
     }
 
     #[test]
@@ -245,6 +261,19 @@ mod tests {
         assert!(parse_librespot_loaded_title("no metadata").is_none());
         assert!(parse_librespot_loaded_title("<x> loaded").is_none());
         assert!(parse_librespot_loaded_title("<> (100 ms) loaded").is_none());
+        assert!(
+            parse_librespot_loaded_title("[INFO some_other_module] <Song Name> (123456 ms) loaded")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn parse_librespot_loaded_title_trims_whitespace() {
+        let line = "[INFO librespot_playback::player] <  Song Name  > (123456 ms) loaded";
+        assert_eq!(
+            parse_librespot_loaded_title(line).as_deref(),
+            Some("Song Name")
+        );
     }
 
     #[test]
@@ -253,8 +282,8 @@ mod tests {
         assert!(!parse_bool_param(&uri, "normalize", false).unwrap());
         assert!(parse_bool_param(&uri, "normalize", true).unwrap());
 
-        let uri = StreamUri::parse("librespot:///librespot?normalize=TrUe&autoplay=%20false%20")
-            .unwrap();
+        let uri =
+            StreamUri::parse("librespot:///librespot?normalize=TrUe&autoplay=%20false%20").unwrap();
         assert!(parse_bool_param(&uri, "normalize", false).unwrap());
         assert!(!parse_bool_param(&uri, "autoplay", true).unwrap());
     }

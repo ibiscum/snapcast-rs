@@ -109,8 +109,18 @@ snapclient-rs [OPTIONS] [URL]
 - `--logfilter <LOGFILTER>`
   - Log filters: `<tag>:<level>[,<tag>:<level>]*`.
   - Default: `*:info`
+  - A single level like `info` is accepted as shorthand for `*:info`.
   - Tags can be aliases such as `Stream` or Rust targets such as `snapcast_client::stream`.
     For example: `*:info,snapcast_client::stream:debug`.
+  - Built-in tag aliases (case-insensitive):
+    - `Stream`, `Stats`, `Latency` → `snapcast_client::stream`
+    - `Controller` → `snapcast_client::controller`
+    - `Connection` → `snapcast_client::connection`
+    - `TimeProvider`, `Time_Provider` → `snapcast_client::time_provider`
+    - `Player`, `CoreAudioPlayer`, `AlsaPlayer`, `PulsePlayer` → `snapclient_rs::player`
+    - `Flac`, `FlacDecoder` → `snapcast_client::decoder::flac`
+    - `Opus`, `OpusDecoder` → `snapcast_client::decoder::opus`
+    - `Ogg`, `OggDecoder` → `snapcast_client::decoder::vorbis`
   - A nonblank `RUST_LOG` takes precedence and uses tracing syntax (e.g. `info,snapcast_client::stream=debug`).
     Invalid filters fail at startup; unset `RUST_LOG` to use `--logfilter` instead.
 
@@ -183,7 +193,9 @@ snapserver-rs [OPTIONS]
 
 - `--codec <CODEC>`
   - Default codec.
-  - Supported values include: `f32lz4`, `f32lz4e`, `pcm`, `flac`, `opus`, `ogg`.
+  - Supported values include: `f32lz4`, `f32lz4e`, `pcm`, `flac`, `flac-rusty`, `opus`, `ogg`.
+  - `flac-rusty` is available only when built with feature `flac-rusty`; on
+    the wire this still advertises codec `flac` to clients.
 
 - `--sampleformat <SAMPLEFORMAT>`
   - Default sample format (`<rate>:<bits>:<channels>`).
@@ -283,13 +295,14 @@ tcp://0.0.0.0:4953?name=TcpIn&sampleformat=48000:16:2
 - Query params:
   - `devicename` default `Snapcast`
   - `bitrate` default `320`
-  - `username`
-  - `password`
+  - `username` (must be provided together with `password`)
+  - `password` (must be provided together with `username`)
   - `cache`
   - `volume` default `100`
   - `normalize` `true|false` (case-insensitive) default `false`
   - `autoplay` `true|false` (case-insensitive) default `false`
   - Invalid boolean values are rejected.
+  - Partial credentials are rejected.
 - Example:
 
 ```text

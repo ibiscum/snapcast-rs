@@ -1,6 +1,6 @@
 //! Message factory — deserialize any typed message from a BaseMessage header + payload bytes.
 
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use crate::DEFAULT_MAX_PAYLOAD_SIZE;
 use crate::message::MessageType;
@@ -46,6 +46,44 @@ pub enum MessagePayload {
     Custom(Vec<u8>),
 }
 
+impl MessagePayload {
+    fn wire_size(&self) -> u32 {
+        match self {
+            MessagePayload::Time(_) => Time::SIZE,
+            MessagePayload::Hello(m) => m.wire_size(),
+            MessagePayload::ServerSettings(m) => m.wire_size(),
+            MessagePayload::CodecHeader(m) => m.wire_size(),
+            MessagePayload::WireChunk(m) => m.wire_size(),
+            MessagePayload::ClientInfo(m) => m.wire_size(),
+            MessagePayload::Error(m) => m.wire_size(),
+            MessagePayload::StreamTags(data) => data.len() as u32,
+            #[cfg(feature = "custom-protocol")]
+            MessagePayload::Custom(data) => data.len() as u32,
+        }
+    }
+
+    fn write_to<W: Write>(&self, w: &mut W) -> Result<(), ProtoError> {
+        match self {
+            MessagePayload::Time(m) => m.write_to(w),
+            MessagePayload::Hello(m) => m.write_to(w),
+            MessagePayload::ServerSettings(m) => m.write_to(w),
+            MessagePayload::CodecHeader(m) => m.write_to(w),
+            MessagePayload::WireChunk(m) => m.write_to(w),
+            MessagePayload::ClientInfo(m) => m.write_to(w),
+            MessagePayload::Error(m) => m.write_to(w),
+            MessagePayload::StreamTags(data) => {
+                w.write_all(data)?;
+                Ok(())
+            }
+            #[cfg(feature = "custom-protocol")]
+            MessagePayload::Custom(data) => {
+                w.write_all(data)?;
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Deserialize a typed message from a base header and raw payload bytes.
 pub fn deserialize(base: BaseMessage, payload: &[u8]) -> Result<TypedMessage, ProtoError> {
     deserialize_impl(base, payload, false)
@@ -64,6 +102,13 @@ fn deserialize_impl(
     payload: &[u8],
     strict: bool,
 ) -> Result<TypedMessage, ProtoError> {
+    if base.size as usize != payload.len() {
+        return Err(ProtoError::PayloadSizeMismatch {
+            declared: base.size,
+            actual: payload.len(),
+        });
+    }
+
     let mut cursor = Cursor::new(payload);
     let mut consumed_all_raw = false;
     let msg = match base.msg_type {
@@ -72,12 +117,22 @@ fn deserialize_impl(
         MessageType::ServerSettings => {
             MessagePayload::ServerSettings(ServerSettings::read_from(&mut cursor)?)
         }
-        MessageType::CodecHeader => {
-            MessagePayload::CodecHeader(CodecHeader::read_from(&mut cursor)?)
-        }
+        MessageType::CodecHeader => MessagePayload::CodecHeader(if strict {
+            CodecHeader::read_from(&mut cursor)?
+        } else {
+            CodecHeader::from_slice(payload)?
+        }),
         MessageType::WireChunk => MessagePayload::WireChunk(WireChunk::read_from(&mut cursor)?),
-        MessageType::ClientInfo => MessagePayload::ClientInfo(ClientInfo::read_from(&mut cursor)?),
-        MessageType::Error => MessagePayload::Error(Error::read_from(&mut cursor)?),
+        MessageType::ClientInfo => MessagePayload::ClientInfo(if strict {
+            ClientInfo::read_from(&mut cursor)?
+        } else {
+            ClientInfo::from_slice(payload)?
+        }),
+        MessageType::Error => MessagePayload::Error(if strict {
+            Error::read_from(&mut cursor)?
+        } else {
+            Error::from_slice(payload)?
+        }),
         MessageType::StreamTags => {
             consumed_all_raw = true;
             MessagePayload::StreamTags(payload.to_vec())
@@ -112,19 +167,16 @@ fn deserialize_impl(
 ///
 /// The `base` header's `size` field will be set to the payload size.
 pub fn serialize(base: &mut BaseMessage, payload: &MessagePayload) -> Result<Vec<u8>, ProtoError> {
-    let mut payload_buf = Vec::new();
-    match payload {
-        MessagePayload::Time(m) => m.write_to(&mut payload_buf)?,
-        MessagePayload::Hello(m) => m.write_to(&mut payload_buf)?,
-        MessagePayload::ServerSettings(m) => m.write_to(&mut payload_buf)?,
-        MessagePayload::CodecHeader(m) => m.write_to(&mut payload_buf)?,
-        MessagePayload::WireChunk(m) => m.write_to(&mut payload_buf)?,
-        MessagePayload::ClientInfo(m) => m.write_to(&mut payload_buf)?,
-        MessagePayload::Error(m) => m.write_to(&mut payload_buf)?,
-        MessagePayload::StreamTags(data) => payload_buf.extend_from_slice(data),
-        #[cfg(feature = "custom-protocol")]
-        MessagePayload::Custom(data) => payload_buf.extend_from_slice(data),
+    let expected_payload_size = payload.wire_size() as usize;
+    if expected_payload_size > DEFAULT_MAX_PAYLOAD_SIZE as usize {
+        return Err(ProtoError::PayloadTooLarge {
+            len: expected_payload_size,
+            max: DEFAULT_MAX_PAYLOAD_SIZE as usize,
+        });
     }
+
+    let mut payload_buf = Vec::with_capacity(expected_payload_size);
+    payload.write_to(&mut payload_buf)?;
     if payload_buf.len() > DEFAULT_MAX_PAYLOAD_SIZE as usize {
         return Err(ProtoError::PayloadTooLarge {
             len: payload_buf.len(),
@@ -299,6 +351,37 @@ mod tests {
     }
 
     #[test]
+    fn deserialize_rejects_header_payload_size_mismatch() {
+        let payload = [0x00, 0x00, 0x00, 0x00, 0xDC, 0x05, 0x00, 0x00];
+        for declared in [0u32, 1, (payload.len() as u32).saturating_sub(1), payload.len() as u32 + 1] {
+            if declared == payload.len() as u32 {
+                continue;
+            }
+            let base = make_base(MessageType::Time, declared);
+            assert!(matches!(
+                deserialize(base, &payload),
+                Err(ProtoError::PayloadSizeMismatch {
+                    declared: d,
+                    actual
+                }) if d == declared && actual == payload.len()
+            ));
+        }
+    }
+
+    #[test]
+    fn deserialize_strict_rejects_header_payload_size_mismatch_before_decode() {
+        let payload = [0x00, 0x00, 0x00, 0x00, 0xDC, 0x05, 0x00, 0x00];
+        let base = make_base(MessageType::Time, payload.len() as u32 + 4);
+        assert!(matches!(
+            deserialize_strict(base, &payload),
+            Err(ProtoError::PayloadSizeMismatch {
+                declared,
+                actual
+            }) if declared == (payload.len() as u32 + 4) && actual == payload.len()
+        ));
+    }
+
+    #[test]
     fn serialize_rejects_oversized_payload() {
         let oversized = vec![0u8; DEFAULT_MAX_PAYLOAD_SIZE as usize + 1];
         let mut base = make_base(MessageType::StreamTags, 0);
@@ -306,6 +389,26 @@ mod tests {
             serialize(&mut base, &MessagePayload::StreamTags(oversized)),
             Err(ProtoError::PayloadTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn message_payload_wire_size_matches_serialized_payload_length() {
+        let payloads = [
+            MessagePayload::Time(Time {
+                latency: Timeval { sec: 1, usec: 2 },
+            }),
+            MessagePayload::Error(Error {
+                code: 123,
+                error: "e".into(),
+                message: "m".into(),
+            }),
+            MessagePayload::StreamTags(vec![1, 2, 3]),
+        ];
+        for payload in payloads {
+            let mut out = Vec::new();
+            payload.write_to(&mut out).unwrap();
+            assert_eq!(payload.wire_size() as usize, out.len());
+        }
     }
 
     #[test]

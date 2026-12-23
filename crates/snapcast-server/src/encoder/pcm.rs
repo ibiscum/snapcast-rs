@@ -74,9 +74,9 @@ fn build_wav_header(fmt: SampleFormat) -> Result<Vec<u8>> {
     let block_align_u32 = u32::from(channels) * u32::from(sample_size);
     let block_align = u16::try_from(block_align_u32)
         .map_err(|_| anyhow::anyhow!("PCM WAV block alignment overflow: {block_align_u32}"))?;
-    let byte_rate = rate
-        .checked_mul(u32::from(block_align))
-        .ok_or_else(|| anyhow::anyhow!("PCM WAV byte-rate overflow: rate={rate}, block_align={block_align}"))?;
+    let byte_rate = rate.checked_mul(u32::from(block_align)).ok_or_else(|| {
+        anyhow::anyhow!("PCM WAV byte-rate overflow: rate={rate}, block_align={block_align}")
+    })?;
 
     h[0..4].copy_from_slice(b"RIFF");
     // Streaming header: unknown total file/data sizes stay at WAV sentinels.

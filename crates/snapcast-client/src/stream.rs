@@ -27,6 +27,7 @@ pub struct PcmChunk {
     pub format: SampleFormat,
     /// Encoding of the sample bytes.
     pub encoding: SampleEncoding,
+    total_frames: usize,
     read_pos: usize,
 }
 
@@ -43,11 +44,18 @@ impl PcmChunk {
         format: SampleFormat,
         encoding: SampleEncoding,
     ) -> Self {
+        let frame_size = usize::from(format.frame_size());
+        let total_frames = if frame_size == 0 {
+            0
+        } else {
+            data.len() / frame_size
+        };
         Self {
             timestamp,
             data,
             format,
             encoding,
+            total_frames,
             read_pos: 0,
         }
     }
@@ -62,7 +70,7 @@ impl PcmChunk {
         if self.format.frame_size() == 0 || self.format.rate() == 0 {
             return 0;
         }
-        let frames = self.data.len() as i64 / self.format.frame_size() as i64;
+        let frames = self.total_frames as i64;
         frames * 1_000_000 / self.format.rate() as i64
     }
 
@@ -72,8 +80,8 @@ impl PcmChunk {
         if frame_size == 0 {
             return 0;
         }
-        let available_bytes = self.data.len().saturating_sub(self.read_pos);
-        let available_frames = available_bytes / frame_size;
+        let consumed_frames = self.read_pos / frame_size;
+        let available_frames = self.total_frames.saturating_sub(consumed_frames);
         let to_read = (frames as usize)
             .min(available_frames)
             .min(output.len() / frame_size);
@@ -89,13 +97,15 @@ impl PcmChunk {
     /// Returns true if no complete frames remain.
     pub fn is_end(&self) -> bool {
         let frame_size = usize::from(self.format.frame_size());
-        frame_size == 0 || self.data.len().saturating_sub(self.read_pos) < frame_size
+        frame_size == 0 || self.read_pos / frame_size >= self.total_frames
     }
 
     /// Skip forward by `frames` frames.
     pub fn seek(&mut self, frames: u32) {
         let bytes = frames as usize * self.format.frame_size() as usize;
-        self.read_pos = (self.read_pos + bytes).min(self.data.len());
+        let frame_size = usize::from(self.format.frame_size());
+        let max_pos = self.total_frames * frame_size;
+        self.read_pos = (self.read_pos + bytes).min(max_pos);
     }
 }
 
@@ -136,8 +146,9 @@ const DEFAULT_BUFFER_MS: i64 = 1000;
 ///
 /// There are two main modes of synchronization:
 ///
-/// 1. **Hard Sync**: Used when the client is far out of sync (> 50ms) or just starting.
-///    In this mode, the stream skips forward in the buffer or inserts silence to reach
+/// 1. **Hard Sync**: Used at startup and when drift thresholds are exceeded
+///    (buffer-median/short-median/mini-median or absolute age limits). In this
+///    mode, the stream skips forward in the buffer or inserts silence to reach
 ///    the desired target time exactly.
 /// 2. **Soft Sync**: Used for fine-tuning when the drift is small (typically < 10ms).
 ///    Instead of jumping, the stream subtly adjusts the playback rate (e.g., by 0.05%)
@@ -159,6 +170,8 @@ const DEFAULT_BUFFER_MS: i64 = 1000;
 pub struct Stream {
     /// Nominal format of the incoming PCM data.
     format: SampleFormat,
+    frame_size: usize,
+    sample_rate: i64,
     /// Encoding of samples stored in chunks.
     encoding: SampleEncoding,
     /// Queue of pending PCM chunks.
@@ -201,8 +214,12 @@ impl Stream {
 
     /// Create a new stream for the given sample format and sample encoding.
     pub fn with_encoding(format: SampleFormat, encoding: SampleEncoding) -> Self {
+        let frame_size = usize::from(format.frame_size());
+        let sample_rate = i64::from(format.rate());
         Self {
             format,
+            frame_size,
+            sample_rate,
             encoding,
             chunks: VecDeque::new(),
             current: None,
@@ -276,13 +293,7 @@ impl Stream {
     }
 
     fn advance_to_playable_chunk(&mut self) -> bool {
-        while self.current.as_ref().is_none_or(PcmChunk::is_end) {
-            self.current = self.chunks.pop_front();
-            if self.current.is_none() {
-                return false;
-            }
-        }
-        true
+        advance_to_playable_chunk_parts(&mut self.current, &mut self.chunks)
     }
 
     fn update_buffers(&mut self, age: i64) {
@@ -313,11 +324,10 @@ impl Stream {
         output: &mut [u8],
         frames: u32,
     ) -> bool {
-        let frame_size = usize::from(self.format.frame_size());
-        if self.format.rate() == 0 || frame_size == 0 || frames == 0 {
+        if self.sample_rate == 0 || self.frame_size == 0 || frames == 0 {
             return false;
         }
-        if output.len() / frame_size < frames as usize {
+        if output.len() / self.frame_size < frames as usize {
             tracing::warn!(frames, bytes = output.len(), "PCM output buffer too small");
             return false;
         }
@@ -327,19 +337,21 @@ impl Stream {
 
         // --- Hard sync: initial alignment ---
         if self.hard_sync {
-            let rate = i64::from(self.format.rate());
+            let rate = self.sample_rate;
+            let frame_size = self.frame_size;
             let target_usec = server_now_usec + output_buffer_dac_time_usec - self.buffer_ms * 1000;
             let silent_frames = loop {
                 let chunk = self.current.as_mut().unwrap();
                 let age = target_usec - chunk.start_usec();
                 let consumed = chunk.read_pos / frame_size;
                 let cursor_usec = consumed as i64 * 1_000_000 / rate;
+                let chunk_frames = chunk.total_frames;
                 if age < cursor_usec {
                     let gap = i128::from(cursor_usec) - i128::from(age);
                     break (gap * i128::from(rate) / 1_000_000).min(i128::from(frames)) as u32;
                 }
                 let target_frame = i128::from(age) * i128::from(rate) / 1_000_000;
-                if target_frame < (chunk.data.len() / frame_size) as i128 {
+                if target_frame < chunk_frames as i128 {
                     chunk.read_pos = (target_frame as usize).max(consumed) * frame_size;
                     break 0;
                 }
@@ -386,6 +398,7 @@ impl Stream {
 
         // Reset sample rate to nominal, soft sync may override below
         self.set_real_sample_rate(self.format.rate() as f64);
+        let mini_median = self.mini_buffer.median_simple();
 
         // Hard sync re-trigger thresholds (matching C++)
         if self.buffer.full()
@@ -407,12 +420,12 @@ impl Stream {
             );
             self.hard_sync = true;
         } else if self.mini_buffer.full()
-            && self.mini_buffer.median_simple().abs() > HARD_SYNC_MINI_MEDIAN_USEC
+            && mini_median.abs() > HARD_SYNC_MINI_MEDIAN_USEC
             && age_usec.abs() > HARD_SYNC_MIN_AGE_USEC
         {
             tracing::info!(
                 age_usec,
-                mini_median = self.mini_buffer.median_simple(),
+                mini_median,
                 "Hard sync: mini buffer full, |mini_median| > 50ms"
             );
             self.hard_sync = true;
@@ -421,7 +434,6 @@ impl Stream {
             self.hard_sync = true;
         } else if self.short_buffer.full() {
             // Soft sync: adjust playback speed based on drift
-            let mini_median = self.mini_buffer.median_simple();
             if self.short_median > CORRECTION_BEGIN_USEC
                 && mini_median > SOFT_SYNC_MIN_USEC
                 && age_usec > SOFT_SYNC_MIN_USEC
@@ -451,7 +463,7 @@ impl Stream {
                 target: "Stats",
                 "Chunk: {}\t{}\t{}\t{}\t{}\t{}\t{}",
                 age_usec,
-                self.mini_buffer.median_simple(),
+                mini_median,
                 self.short_median,
                 self.median,
                 self.buffer.len(),
@@ -487,26 +499,15 @@ impl Stream {
     }
 
     fn read_next(&mut self, output: &mut [u8], frames: u32) -> Option<i64> {
-        let frame_size = usize::from(self.format.frame_size());
-        let output = &mut output[..frames as usize * frame_size];
-        let mut ts = None;
-        let mut read = 0u32;
-        while read < frames && self.advance_to_playable_chunk() {
-            let chunk = self.current.as_mut().unwrap();
-            let consumed_frames = chunk.read_pos / frame_size;
-            let offset = read as usize * frame_size;
-            let n = chunk.read_frames(&mut output[offset..], frames - read);
-            if n == 0 {
-                break;
-            }
-            ts.get_or_insert_with(|| {
-                chunk.start_usec()
-                    + consumed_frames as i64 * 1_000_000 / i64::from(self.format.rate())
-            });
-            read += n;
-        }
-        output[read as usize * frame_size..].fill(0);
-        ts
+        let output = &mut output[..frames as usize * self.frame_size];
+        read_next_impl(
+            &mut self.current,
+            &mut self.chunks,
+            self.sample_rate,
+            self.frame_size,
+            output,
+            frames,
+        )
     }
 
     fn read_with_correction(
@@ -524,11 +525,34 @@ impl Stream {
 
         self.frame_delta -= correction;
         let to_read = (frames as i32 + correction) as u32;
-        let frame_size = self.format.frame_size() as usize;
+        let frame_size = self.frame_size;
 
-        self.read_buf.resize(to_read as usize * frame_size, 0);
-        let mut read_buf = std::mem::take(&mut self.read_buf);
-        let ts = self.read_next(&mut read_buf, to_read);
+        let ts = self.read_next_into_scratch(to_read);
+
+        if correction == 1 {
+            let split = to_read as usize / 2;
+            let first_frames = split.saturating_sub(1);
+            let first = first_frames * frame_size;
+            output[..first].copy_from_slice(&self.read_buf[..first]);
+            let remaining = frames as usize - first_frames;
+            let src = split * frame_size;
+            let dst = first_frames * frame_size;
+            let len = remaining * frame_size;
+            output[dst..dst + len].copy_from_slice(&self.read_buf[src..src + len]);
+            return ts;
+        }
+
+        if correction == -1 {
+            let split = frames as usize / 2;
+            let first = split * frame_size;
+            output[..first].copy_from_slice(&self.read_buf[..first]);
+            let src = (split - 1) * frame_size;
+            let dst = split * frame_size;
+            let remaining = frames as usize - split;
+            let len = remaining * frame_size;
+            output[dst..dst + len].copy_from_slice(&self.read_buf[src..src + len]);
+            return ts;
+        }
 
         let max = if correction < 0 {
             frames as usize
@@ -551,20 +575,71 @@ impl Stream {
                 let dst_start = pos * frame_size;
                 let len = size * frame_size;
                 output[dst_start..dst_start + len]
-                    .copy_from_slice(&read_buf[src_start..src_start + len]);
+                    .copy_from_slice(&self.read_buf[src_start..src_start + len]);
             } else {
                 let src_start = pos * frame_size;
                 let dst_start = (pos - n) * frame_size;
                 let len = size * frame_size;
                 output[dst_start..dst_start + len]
-                    .copy_from_slice(&read_buf[src_start..src_start + len]);
+                    .copy_from_slice(&self.read_buf[src_start..src_start + len]);
             }
             pos += size;
         }
 
-        self.read_buf = read_buf;
         ts
     }
+
+    fn read_next_into_scratch(&mut self, frames: u32) -> Option<i64> {
+        let needed = frames as usize * self.frame_size;
+        self.read_buf.resize(needed, 0);
+        read_next_impl(
+            &mut self.current,
+            &mut self.chunks,
+            self.sample_rate,
+            self.frame_size,
+            &mut self.read_buf,
+            frames,
+        )
+    }
+}
+
+fn advance_to_playable_chunk_parts(
+    current: &mut Option<PcmChunk>,
+    chunks: &mut VecDeque<PcmChunk>,
+) -> bool {
+    while current.as_ref().is_none_or(PcmChunk::is_end) {
+        *current = chunks.pop_front();
+        if current.is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+fn read_next_impl(
+    current: &mut Option<PcmChunk>,
+    chunks: &mut VecDeque<PcmChunk>,
+    sample_rate: i64,
+    frame_size: usize,
+    output: &mut [u8],
+    frames: u32,
+) -> Option<i64> {
+    let output = &mut output[..frames as usize * frame_size];
+    let mut ts = None;
+    let mut read = 0u32;
+    while read < frames && advance_to_playable_chunk_parts(current, chunks) {
+        let chunk = current.as_mut().unwrap();
+        let consumed_frames = chunk.read_pos / frame_size;
+        let offset = read as usize * frame_size;
+        let n = chunk.read_frames(&mut output[offset..], frames - read);
+        if n == 0 {
+            break;
+        }
+        ts.get_or_insert_with(|| chunk.start_usec() + consumed_frames as i64 * 1_000_000 / sample_rate);
+        read += n;
+    }
+    output[read as usize * frame_size..].fill(0);
+    ts
 }
 
 #[cfg(test)]
@@ -585,6 +660,13 @@ mod tests {
         ids.into_iter()
             .flat_map(|id| [id, id + 100])
             .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+
+    fn left_ids(samples: &[u8]) -> Vec<u16> {
+        samples
+            .chunks_exact(4)
+            .map(|frame| u16::from_le_bytes([frame[0], frame[1]]))
             .collect()
     }
 
@@ -681,6 +763,31 @@ mod tests {
         let result = stream.get_player_chunk(server_now, 0, &mut buf, 480);
         assert!(result);
         assert!(buf.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn hard_sync_full_silence_keeps_sync_state_and_does_not_consume_chunk() {
+        let f = fmt();
+        let mut stream = Stream::new(f);
+        stream.set_buffer_ms(1000);
+        stream.add_chunk(make_chunk(100, 0, 4800, f));
+        let mut buf = vec![0xFFu8; 480 * f.frame_size() as usize];
+
+        assert!(stream.get_player_chunk(100_000_000, 0, &mut buf, 480));
+        assert!(buf.iter().all(|&b| b == 0));
+        assert!(
+            stream.hard_sync,
+            "full-silence hard-sync must stay in hard sync"
+        );
+        assert_eq!(
+            stream
+                .current
+                .as_ref()
+                .expect("chunk should still be current")
+                .read_pos,
+            0,
+            "early-silence path must not consume source frames"
+        );
     }
 
     #[test]
@@ -799,6 +906,57 @@ mod tests {
         assert!(ts.is_some());
     }
 
+    #[test]
+    fn read_with_correction_plus_minus_one_micro_path_keeps_progress() {
+        let f = fmt();
+        let mut stream = Stream::new(f);
+        stream.add_chunk(PcmChunk::new(
+            Timeval { sec: 100, usec: 0 },
+            stereo_frames(0..5000),
+            f,
+        ));
+
+        let mut output = vec![0u8; 48 * f.frame_size() as usize];
+        let mut last_left = 0u16;
+        let mut first = true;
+        let mut cap = 0usize;
+        for i in 0..100 {
+            let correction = if i % 2 == 0 { 1 } else { -1 };
+            assert!(
+                stream
+                    .read_with_correction(&mut output, 48, correction)
+                    .is_some()
+            );
+            let ids = left_ids(&output);
+            assert_eq!(ids.len(), 48);
+            for id in ids {
+                if first {
+                    first = false;
+                } else {
+                    assert!(
+                        id >= last_left.saturating_sub(1),
+                        "left channel should progress with only tiny correction-induced overlap"
+                    );
+                }
+                last_left = id;
+            }
+            if cap == 0 {
+                cap = stream.read_buf.capacity();
+                assert!(cap >= 48 * f.frame_size() as usize);
+            } else {
+                assert_eq!(
+                    stream.read_buf.capacity(),
+                    cap,
+                    "scratch buffer capacity should be stable across correction calls"
+                );
+            }
+        }
+
+        let mut next = [0u8; 4];
+        stream.read_next(&mut next, 1).unwrap();
+        assert_eq!(u16::from_le_bytes([next[0], next[1]]), 4800);
+    }
+
     // ---- PcmChunk edge cases ----
 
     #[test]
@@ -830,6 +988,18 @@ mod tests {
     }
 
     #[test]
+    fn pcm_chunk_cached_total_frames_ignore_trailing_partial_bytes() {
+        let f = fmt();
+        let mut data = stereo_frames([1, 2]);
+        data.push(0xAA); // trailing incomplete frame byte
+        let mut chunk = PcmChunk::new(Timeval { sec: 0, usec: 0 }, data, f);
+        assert_eq!(chunk.duration_usec(), 41);
+        let mut out = vec![0u8; 3 * usize::from(f.frame_size())];
+        assert_eq!(chunk.read_frames(&mut out, 3), 2);
+        assert!(chunk.is_end());
+    }
+
+    #[test]
     fn pcm_chunk_is_end_lifecycle() {
         let f = fmt();
         let mut chunk = make_chunk(0, 0, 5, f);
@@ -847,6 +1017,8 @@ mod tests {
         assert_eq!(s.format().rate(), 44100);
         assert_eq!(s.format().channels(), 1);
         assert_eq!(s.encoding(), SampleEncoding::PcmInt);
+        assert_eq!(s.frame_size, usize::from(s.format().frame_size()));
+        assert_eq!(s.sample_rate, i64::from(s.format().rate()));
     }
 
     #[test]

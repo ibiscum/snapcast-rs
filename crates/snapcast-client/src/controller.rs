@@ -14,8 +14,8 @@ use snapcast_proto::{MessageType, SampleFormat};
 use tokio::sync::mpsc;
 
 use crate::connection::SnapConnection;
-use crate::decoder::{self, Decoder, PcmDecoder};
 use crate::decoder::null::NullDecoder;
+use crate::decoder::{self, Decoder, PcmDecoder};
 use crate::stream::{PcmChunk, SampleEncoding, Stream};
 use crate::time_provider::TimeProvider;
 use crate::{ClientCommand, ClientEvent};
@@ -308,9 +308,16 @@ impl Controller {
                 if let Some(ref mut dec) = self.decoder {
                     let mut data = wc.payload;
                     if dec.decode(&mut data)? {
+                        let samples_for_audio_tx = if self.audio_tx.capacity() > 0 {
+                            Some(samples_to_f32(&data, self.sample_format, self.sample_encoding)?)
+                        } else {
+                            tracing::warn!("dropping decoded audio frame: audio channel is full");
+                            None
+                        };
+
                         let chunk = PcmChunk::new_with_encoding(
                             wc.timestamp,
-                            data.clone(),
+                            data,
                             self.sample_format,
                             self.sample_encoding,
                         );
@@ -321,11 +328,7 @@ impl Controller {
                                 .add_chunk(chunk);
                         }
 
-                        // Also send to external audio_tx
-                        let samples =
-                            samples_to_f32(&data, self.sample_format, self.sample_encoding)?;
-
-                        if !samples.is_empty() {
+                        if let Some(samples) = samples_for_audio_tx.filter(|s| !s.is_empty()) {
                             match self.audio_tx.try_send(crate::AudioFrame {
                                 samples,
                                 sample_rate: self.sample_format.rate(),
@@ -485,10 +488,13 @@ fn samples_to_f32(data: &[u8], format: SampleFormat, encoding: SampleEncoding) -
                 .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / i16::MAX as f32)
                 .collect(),
             24 => data
-                .chunks_exact(3)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|c| {
                     let sign = if (c[2] & 0x80) != 0 { 0xFF } else { 0x00 };
-                    i32::from_le_bytes([c[0], c[1], c[2], sign]) as f32 / snapcast_proto::PCM_24BIT_MAX
+                    i32::from_le_bytes([c[0], c[1], c[2], sign]) as f32
+                        / snapcast_proto::PCM_24BIT_MAX
                 })
                 .collect(),
             32 => data
@@ -574,15 +580,15 @@ mod tests {
     #[test]
     fn samples_to_f32_24bit_zero() {
         let f = SampleFormat::new(48000, 24, 2);
-        let out = samples_to_f32(&[0x00, 0x00, 0x00], f, SampleEncoding::PcmInt).unwrap();
+        let out = samples_to_f32(&[0x00, 0x00, 0x00, 0x00], f, SampleEncoding::PcmInt).unwrap();
         assert_eq!(out, vec![0.0]);
     }
 
     #[test]
     fn samples_to_f32_24bit_sign_extends_correctly() {
         let f = SampleFormat::new(48000, 24, 2);
-        let max = [0xFF, 0xFF, 0x7F];
-        let min = [0x00, 0x00, 0x80];
+        let max = [0xFF, 0xFF, 0x7F, 0xAA];
+        let min = [0x00, 0x00, 0x80, 0x55];
         let out_max = samples_to_f32(&max, f, SampleEncoding::PcmInt).unwrap();
         let out_min = samples_to_f32(&min, f, SampleEncoding::PcmInt).unwrap();
         assert_eq!(out_max.len(), 1);
@@ -627,10 +633,20 @@ mod tests {
     #[test]
     fn samples_to_f32_24bit_ignores_trailing_incomplete_sample_bytes() {
         let f = SampleFormat::new(48000, 24, 2);
-        let bytes = [0x01, 0x00, 0x00, 0xEE]; // one full 24-bit sample + one trailing byte
+        let bytes = [0x01, 0x00, 0x00, 0xEE, 0xFF]; // one full padded sample + one trailing byte
         let out = samples_to_f32(&bytes, f, SampleEncoding::PcmInt).unwrap();
         assert_eq!(out.len(), 1);
         assert!((out[0] - (1.0 / snapcast_proto::PCM_24BIT_MAX)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn samples_to_f32_24bit_ignores_noisy_padded_byte() {
+        let f = SampleFormat::new(48000, 24, 2);
+        let clean = [0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x7F, 0x00];
+        let noisy = [0x01, 0x00, 0x00, 0xEE, 0xFF, 0xFF, 0x7F, 0xCC];
+        let out_clean = samples_to_f32(&clean, f, SampleEncoding::PcmInt).unwrap();
+        let out_noisy = samples_to_f32(&noisy, f, SampleEncoding::PcmInt).unwrap();
+        assert_eq!(out_clean, out_noisy);
     }
 
     #[test]
@@ -677,10 +693,7 @@ mod tests {
             volume: 50,
             muted: false,
         });
-        let current_buffer_ms = stream
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .buffer_ms();
+        let current_buffer_ms = stream.lock().unwrap_or_else(|e| e.into_inner()).buffer_ms();
         assert_eq!(current_buffer_ms, 0);
     }
 
@@ -764,6 +777,45 @@ mod tests {
         };
         ctrl.handle_message(msg).unwrap();
         assert!(audio_rx.try_recv().is_err(), "no decoder → no audio frame");
+    }
+
+    #[test]
+    fn handle_wirechunk_skips_conversion_when_audio_queue_is_full() {
+        let (event_tx, _event_rx) = mpsc::channel(8);
+        let (audio_tx, mut audio_rx) = mpsc::channel(1);
+        let time_provider = Arc::new(Mutex::new(TimeProvider::new()));
+        let stream = Arc::new(Mutex::new(Stream::new(SampleFormat::new(48000, 16, 2))));
+        let cfg = crate::ClientConfig {
+            scheme: snapcast_proto::SCHEME_TCP.into(),
+            host: "example.invalid".into(),
+            ..Default::default()
+        };
+        let mut ctrl =
+            Controller::new(cfg, event_tx, audio_tx, time_provider, Arc::clone(&stream)).unwrap();
+        ctrl.decoder = Some(Box::new(NullDecoder::new()));
+        ctrl.sample_format = SampleFormat::new(48000, 8, 2);
+        ctrl.sample_encoding = SampleEncoding::PcmInt;
+
+        ctrl.audio_tx
+            .try_send(crate::AudioFrame {
+                samples: vec![0.0],
+                sample_rate: 48000,
+                channels: 2,
+                timestamp_usec: 0,
+            })
+            .unwrap();
+
+        let msg = TypedMessage {
+            base: base(MessageType::WireChunk),
+            payload: MessagePayload::WireChunk(WireChunk {
+                timestamp: Timeval { sec: 1, usec: 0 },
+                payload: vec![1u8, 2, 3, 4],
+            }),
+        };
+        assert!(ctrl.handle_message(msg).is_ok());
+
+        assert!(audio_rx.try_recv().is_ok());
+        assert!(audio_rx.try_recv().is_err());
     }
 
     // ---- init_audio_pipeline ----

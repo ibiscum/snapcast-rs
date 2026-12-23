@@ -3,7 +3,7 @@
 //! Sent from server to client after the Hello handshake. Contains the
 //! codec name and codec-specific header data needed to initialize the decoder.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 
 use crate::message::base::ProtoError;
 use crate::message::wire;
@@ -31,6 +31,23 @@ impl CodecHeader {
         let codec = wire::read_string(r)?;
         let payload = wire::read_bytes(r)?;
         Ok(Self { codec, payload })
+    }
+
+    /// Deserialize a codec header from a byte slice.
+    ///
+    /// Reads one codec-header payload from the start of `bytes` and ignores
+    /// trailing bytes (for example contiguous following frames).
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, ProtoError> {
+        let mut cursor = io::Cursor::new(bytes);
+        Self::read_from(&mut cursor)
+    }
+
+    /// Serialize as length-prefixed codec+payload bytes.
+    pub fn to_wire_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+        let mut buf = Vec::new();
+        wire::write_string(&mut buf, &self.codec)?;
+        wire::write_bytes(&mut buf, &self.payload)?;
+        Ok(buf)
     }
 
     /// Serialize a codec header to a writer.
@@ -121,6 +138,18 @@ mod tests {
     }
 
     #[test]
+    fn to_wire_bytes_matches_write_to_output() {
+        let msg = CodecHeader {
+            codec: "f32lz4".into(),
+            payload: vec![1, 2, 3, 4, 5, 6],
+        };
+        let mut via_write = Vec::new();
+        msg.write_to(&mut via_write).unwrap();
+        let via_bytes = msg.to_wire_bytes().unwrap();
+        assert_eq!(via_bytes, via_write);
+    }
+
+    #[test]
     fn empty_codec_round_trip_is_preserved() {
         let msg = CodecHeader {
             codec: String::new(),
@@ -141,7 +170,10 @@ mod tests {
         buf.extend_from_slice(&4u32.to_le_bytes());
         buf.extend_from_slice(b"pc");
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(CodecHeader::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            CodecHeader::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]
@@ -166,7 +198,10 @@ mod tests {
         buf.extend_from_slice(&5u32.to_le_bytes());
         buf.extend_from_slice(&[0xAA, 0xBB]);
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(CodecHeader::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            CodecHeader::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]
@@ -209,7 +244,10 @@ mod tests {
         let mut buf = Vec::new();
         buf.extend_from_slice(&DEFAULT_MAX_PAYLOAD_SIZE.to_le_bytes());
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(CodecHeader::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            CodecHeader::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]
@@ -220,6 +258,29 @@ mod tests {
         buf.extend_from_slice(b"pcm");
         buf.extend_from_slice(&DEFAULT_MAX_PAYLOAD_SIZE.to_le_bytes());
         let mut cursor = std::io::Cursor::new(buf);
-        assert!(matches!(CodecHeader::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            CodecHeader::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn from_slice_accepts_trailing_bytes() {
+        let msg = CodecHeader {
+            codec: "pcm".into(),
+            payload: vec![0xAA, 0xBB, 0xCC],
+        };
+        let mut buf = msg.to_wire_bytes().unwrap();
+        buf.extend_from_slice(&[0x11, 0x22]);
+        let decoded = CodecHeader::from_slice(&buf).unwrap();
+        assert_eq!(decoded, msg);
+    }
+
+    #[test]
+    fn from_slice_short_input_is_io_error() {
+        for n in 0..4 {
+            let err = CodecHeader::from_slice(&[0u8; 4][..n]).unwrap_err();
+            assert!(matches!(err, ProtoError::Io(_)), "n={n}, err={err:?}");
+        }
     }
 }

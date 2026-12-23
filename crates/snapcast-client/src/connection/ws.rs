@@ -99,13 +99,7 @@ pub(super) async fn recv_frame(ws: &mut WsStream) -> Result<TypedMessage> {
                 base.received = super::steady_time_of_day();
                 super::ensure_payload_size(base.size)?;
                 let payload = &data[BaseMessage::HEADER_SIZE..];
-                anyhow::ensure!(
-                    payload.len() == base.size as usize,
-                    "payload size mismatch: header={}, actual={}",
-                    base.size,
-                    payload.len()
-                );
-                return factory::deserialize(base, payload)
+                return factory::deserialize_strict(base, payload)
                     .map_err(|e| anyhow::anyhow!("deserialize: {e}"));
             }
             Message::Close(_) => anyhow::bail!("WebSocket closed"),
@@ -187,10 +181,7 @@ mod tests {
 
     #[test]
     fn websocket_url_brackets_ipv6_hosts() {
-        assert_eq!(
-            websocket_url("ws", "::1", 1780),
-            "ws://[::1]:1780/jsonrpc"
-        );
+        assert_eq!(websocket_url("ws", "::1", 1780), "ws://[::1]:1780/jsonrpc");
         assert_eq!(
             websocket_url("wss", "fe80::1234%wlan0", 1788),
             "wss://[fe80::1234%25wlan0]:1788/jsonrpc"
@@ -370,6 +361,28 @@ mod tests {
 
         let err = client_ws.recv().await.unwrap_err();
         assert!(err.to_string().contains("payload size mismatch"));
+    }
+
+    #[tokio::test]
+    async fn recv_frame_rejects_oversized_payload_declared_in_header() {
+        let (mut client_ws, mut server_ws) = ws_pair().await.unwrap();
+        let max = snapcast_proto::DEFAULT_MAX_PAYLOAD_SIZE;
+        let bad_header = BaseMessage {
+            msg_type: MessageType::StreamTags,
+            id: 1,
+            refers_to: 0,
+            sent: Timeval::default(),
+            received: Timeval::default(),
+            size: max + 1,
+        };
+        // Keep the frame within tungstenite's message-size limit so the
+        // Snapcast payload-size guard is the failing check.
+        let mut frame = bad_header.to_bytes().unwrap();
+        frame.extend_from_slice(&vec![0u8; max as usize]);
+        server_ws.send(Message::Binary(frame.into())).await.unwrap();
+
+        let err = client_ws.recv().await.unwrap_err();
+        assert!(err.to_string().contains("payload too large"));
     }
 
     #[tokio::test]

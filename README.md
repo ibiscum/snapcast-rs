@@ -217,8 +217,11 @@ ClientConfig {
 | `websocket` | —       | none  | Enables `ws://` transport |
 | `tls`       | —       | none  | Enables `wss://` transport (requires `websocket`) |
 | `resampler` | —       | none  | Sample rate conversion (rubato) |
+| `adaptive-resampling` | — | none | ALSA output-clocked adaptive resampling (PI ratio nudging); enable for `--player alsa` drift control |
 | `custom-protocol` | — | none | Custom binary messages (type 9+) |
 | `encryption` | — | none | ChaCha20-Poly1305 encrypted f32lz4 |
+
+Enable `adaptive-resampling` when you run `snapclient-rs` with `--player alsa` and want long-running clock-drift correction against the ALSA device clock. Keep it disabled for the classic fixed-ratio resampler path.
 
 ## Server Library API
 
@@ -536,6 +539,8 @@ CLI options and source URI reference: [docs/cli-reference.md](docs/cli-reference
 
 Systemd deployment and troubleshooting: [docs/snapcast-systemd-user-service.md](docs/snapcast-systemd-user-service.md)
 
+Setup/build/audio troubleshooting: [docs/setup-troubleshooting.md](docs/setup-troubleshooting.md)
+
 Raspberry Pi source-build guide for `snapclient-rs`: [docs/install-snapclient-raspberry-pi.md](docs/install-snapclient-raspberry-pi.md)
 
 Client feature comparison with upstream Snapcast: [docs/client-parity.md](docs/client-parity.md)
@@ -548,6 +553,7 @@ Generate locally: `cargo doc --open --no-deps`
 cargo build --release                                    # default: flac
 cargo build --release --features f32lz4                  # + f32lz4 (pure Rust)
 cargo build --release --no-default-features --features f32lz4  # pure Rust, no C deps
+RUSTFLAGS="-C target-cpu=native" cargo build -j 1 -p snapclient-rs --features resampler --release # building snapclient with adaptive resampling and CPU native code
 ```
 
 PCM, **FLAC**, and f32lz4 are pure Rust — no system library or C toolchain

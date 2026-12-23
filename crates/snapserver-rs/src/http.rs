@@ -40,6 +40,11 @@ fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
+fn method_not_found_error_for_unknown(request: &Value) -> Option<Value> {
+    has_request_id(request)
+        .then(|| jsonrpc_error(request_id_or_null(request), -32601, "Method not found"))
+}
+
 fn parse_jsonrpc_request(input: &str) -> Result<Value, serde_json::Error> {
     serde_json::from_str::<Map<String, Value>>(input).map(Value::Object)
 }
@@ -144,9 +149,13 @@ async fn http_jsonrpc_handler(
             axum::Json(response)
         }
         RpcResult::Unknown => {
-            let id = request_id_or_null(&request);
+            let err = method_not_found_error_for_unknown(&request);
             let _ = forward_unknown_event(&app.event_tx, "http", request).await;
-            axum::Json(jsonrpc_error(id, -32601, "Method not found"))
+            if let Some(err) = err {
+                axum::Json(err)
+            } else {
+                axum::Json(Value::Null)
+            }
         }
     }
 }
@@ -202,11 +211,9 @@ async fn handle_ws(mut socket: WebSocket, app: AppState) {
                         }
                     }
                     RpcResult::Unknown => {
-                        let has_id = has_request_id(&request);
-                        let id = request_id_or_null(&request);
+                        let err = method_not_found_error_for_unknown(&request);
                         let _ = forward_unknown_event(&app.event_tx, "websocket", request).await;
-                        if has_id {
-                            let err = jsonrpc_error(id, -32601, "Method not found");
+                        if let Some(err) = err {
                             if socket.send(Message::Text(err.to_string().into())).await.is_err() { break }
                         }
                     }
@@ -400,6 +407,25 @@ mod tests {
         let err = jsonrpc_error(json!(123), -32601, "Method not found");
         assert_eq!(err["id"], 123);
         assert_eq!(err["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn method_not_found_error_requires_request_id() {
+        let req_without_id = json!({"jsonrpc":"2.0","method":"Custom.Do"});
+        assert!(method_not_found_error_for_unknown(&req_without_id).is_none());
+
+        let req_with_id = json!({"jsonrpc":"2.0","id": 5, "method":"Custom.Do"});
+        let err = method_not_found_error_for_unknown(&req_with_id).expect("must reply");
+        assert_eq!(err["id"], 5);
+        assert_eq!(err["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn method_not_found_error_keeps_explicit_null_id() {
+        let req_with_null_id = json!({"jsonrpc":"2.0","id": null, "method":"Custom.Do"});
+        let err = method_not_found_error_for_unknown(&req_with_null_id).expect("must reply");
+        assert!(err["id"].is_null());
+        assert_eq!(err["error"]["message"], "Method not found");
     }
 
     #[test]

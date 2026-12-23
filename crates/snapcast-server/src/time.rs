@@ -30,8 +30,7 @@ impl ChunkTimestamper {
 
     /// Get the timestamp for the next chunk of `frames` frames.
     pub fn next(&mut self, frames: u32) -> i64 {
-        let elapsed_usec =
-            ((self.frames_written as u128) * 1_000_000u128) / (self.rate as u128);
+        let elapsed_usec = ((self.frames_written as u128) * 1_000_000u128) / (self.rate as u128);
         let elapsed_usec = if elapsed_usec > i64::MAX as u128 {
             i64::MAX
         } else {

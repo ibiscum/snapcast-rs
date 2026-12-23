@@ -46,8 +46,9 @@ impl Mixer {
         #[allow(unused_variables)]
         let (mode, param) = raw.split_once(':').unwrap_or((raw, ""));
         let mode = mode.trim();
+        let mode_lower = mode.to_ascii_lowercase();
         let param = param.trim();
-        let mixer = match mode {
+        let mixer = match mode_lower.as_str() {
             "software" | "" => Mixer::Software(volume.clone()),
             #[cfg(target_os = "linux")]
             "hardware" => hardware_or_software(param, &volume, alsa_playback_controls()),
@@ -150,20 +151,20 @@ fn hardware_or_software(
     volume: &Arc<VolumeState>,
     controls: anyhow::Result<Vec<(String, u32)>>,
 ) -> Mixer {
-    const PREFERRED: [&str; 4] = ["Master", "Digital", "PCM", "Speaker"];
+    const PREFERRED: [&str; 5] = ["Master", "Speaker", "Digital", "PCM", "Headphone"];
     match controls {
         Ok(controls) => {
             let selected = if requested.is_empty() {
                 controls.iter().min_by_key(|(name, index)| {
                     PREFERRED
                         .iter()
-                        .position(|preferred| name == preferred)
+                        .position(|preferred| name.eq_ignore_ascii_case(preferred))
                         .map_or((PREFERRED.len(), 0), |rank| (rank, *index))
                 })
             } else {
                 controls
                     .iter()
-                    .filter(|(name, _)| name == requested)
+                    .filter(|(name, _)| name.eq_ignore_ascii_case(requested))
                     .min_by_key(|(_, index)| *index)
             };
             if let Some((control, index)) = selected {
@@ -191,14 +192,37 @@ mod tests {
         let controls = || {
             Ok(vec![
                 ("PCM".into(), 0),
+                ("speaker".into(), 0),
                 ("Master".into(), 2),
                 ("Master".into(), 1),
             ])
         };
         let mixer = hardware_or_software("", &volume, controls());
         assert!(matches!(mixer, Mixer::Hardware { control, index: 1 } if control == "Master"));
-        let mixer = hardware_or_software("PCM", &volume, controls());
+        let mixer = hardware_or_software("pCm", &volume, controls());
         assert!(matches!(mixer, Mixer::Hardware { control, index: 0 } if control == "PCM"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hardware_selection_prefers_documented_default_order_case_insensitively() {
+        let volume = VolumeState::new();
+        let controls = Ok(vec![
+            ("digital".into(), 0),
+            ("speaker".into(), 0),
+            ("pcm".into(), 0),
+        ]);
+        let mixer = hardware_or_software("", &volume, controls);
+        assert!(matches!(mixer, Mixer::Hardware { control, index: 0 } if control == "speaker"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hardware_selection_keeps_digital_in_fallback_candidates() {
+        let volume = VolumeState::new();
+        let controls = Ok(vec![("digital".into(), 0), ("pcm".into(), 0)]);
+        let mixer = hardware_or_software("", &volume, controls);
+        assert!(matches!(mixer, Mixer::Hardware { control, index: 0 } if control == "digital"));
     }
 
     #[cfg(target_os = "linux")]
@@ -333,6 +357,18 @@ mod tests {
 
         let (none, _vol) = Mixer::from_str(" none : ignored ");
         assert!(matches!(none, Mixer::None));
+    }
+
+    #[test]
+    fn from_str_treats_mode_names_case_insensitively() {
+        let (software, _vol) = Mixer::from_str("SoFtWaRe");
+        assert!(matches!(software, Mixer::Software(_)));
+
+        let (none, _vol) = Mixer::from_str("NoNe");
+        assert!(matches!(none, Mixer::None));
+
+        let (script, _vol) = Mixer::from_str("ScRiPt:anything");
+        assert!(matches!(script, Mixer::Software(_)));
     }
 
     // On non-Linux targets the ALSA backend is compiled out, so "hardware"

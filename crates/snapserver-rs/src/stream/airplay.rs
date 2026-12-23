@@ -24,13 +24,7 @@ pub fn start(
     let password = uri.param("password");
     let (args, log_args) = build_shairport_args(&devicename, &port, password)?;
 
-    let frame_size = format.frame_size() as usize;
-    ensure!(format.rate() > 0, "airplay stream requires sample rate > 0");
-    ensure!(frame_size > 0, "airplay stream requires non-zero frame size");
-    let chunk_bytes = (format.rate() as usize * frame_size * 20) / 1000;
-    ensure!(chunk_bytes > 0, "airplay stream chunk size must be > 0");
-    let chunk_frames = chunk_bytes / frame_size;
-    ensure!(chunk_frames > 0, "airplay stream chunk frames must be > 0");
+    let (chunk_frames, chunk_bytes) = compute_chunk_params(format)?;
 
     Ok(tokio::spawn(async move {
         let mut ts = ChunkTimestamper::new(format.rate());
@@ -75,6 +69,26 @@ pub fn start(
     }))
 }
 
+fn compute_chunk_params(format: SampleFormat) -> Result<(usize, usize)> {
+    let frame_size = format.frame_size() as usize;
+    ensure!(format.rate() > 0, "airplay stream requires sample rate > 0");
+    ensure!(
+        frame_size > 0,
+        "airplay stream requires non-zero frame size"
+    );
+
+    let rate = format.rate() as usize;
+    let chunk_bytes_unscaled = rate
+        .checked_mul(frame_size)
+        .and_then(|v| v.checked_mul(20))
+        .ok_or_else(|| anyhow::anyhow!("airplay stream chunk size overflow"))?;
+    let chunk_bytes = chunk_bytes_unscaled / 1000;
+    ensure!(chunk_bytes > 0, "airplay stream chunk size must be > 0");
+    let chunk_frames = chunk_bytes / frame_size;
+    ensure!(chunk_frames > 0, "airplay stream chunk frames must be > 0");
+    Ok((chunk_frames, chunk_bytes))
+}
+
 fn build_shairport_args(
     devicename: &str,
     port: &str,
@@ -83,7 +97,10 @@ fn build_shairport_args(
     let port: u16 = port
         .parse()
         .map_err(|e| anyhow::anyhow!("invalid airplay port '{port}': {e}"))?;
-    ensure!(port != 0, "invalid airplay port '{port}': must be in 1..=65535");
+    ensure!(
+        port != 0,
+        "invalid airplay port '{port}': must be in 1..=65535"
+    );
 
     let mut args = vec![
         "--name".to_string(),
@@ -211,5 +228,36 @@ mod tests {
     fn parse_airplay_metadata_line_ignores_unknown_or_empty_values() {
         assert!(parse_airplay_metadata_line("something else").is_none());
         assert!(parse_airplay_metadata_line("Title: ").is_none());
+    }
+
+    #[test]
+    fn compute_chunk_params_rejects_invalid_inputs() {
+        let err = compute_chunk_params(SampleFormat::new(0, 16, 2)).unwrap_err();
+        assert!(err.to_string().contains("sample rate > 0"));
+
+        let err = compute_chunk_params(SampleFormat::new(48_000, 0, 2)).unwrap_err();
+        assert!(err.to_string().contains("non-zero frame size"));
+
+        let err = compute_chunk_params(SampleFormat::new(1, 16, 2)).unwrap_err();
+        assert!(err.to_string().contains("chunk size must be > 0"));
+    }
+
+    #[test]
+    fn compute_chunk_params_handles_upper_bounds() {
+        let result = compute_chunk_params(SampleFormat::new(u32::MAX, 32, 2));
+        if cfg!(target_pointer_width = "32") {
+            let err = result.unwrap_err();
+            assert!(err.to_string().contains("chunk size overflow"));
+        } else {
+            assert!(result.is_ok());
+        }
+    }
+
+    #[test]
+    fn compute_chunk_params_returns_expected_values() {
+        let (chunk_frames, chunk_bytes) =
+            compute_chunk_params(SampleFormat::new(48_000, 16, 2)).unwrap();
+        assert_eq!(chunk_frames, 960);
+        assert_eq!(chunk_bytes, 960 * 4);
     }
 }

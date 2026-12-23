@@ -4,10 +4,11 @@
 //! talking to C++ snapserver (deserialize). Also used by embedders like SnapDog.
 
 use std::collections::HashMap;
+use std::borrow::Cow;
 
-use serde::{Deserialize, Serialize};
 use serde::de::Deserializer;
 use serde::ser::Serializer;
+use serde::{Deserialize, Serialize};
 
 /// Result of `Server.GetStatus`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -239,8 +240,8 @@ impl<'de> Deserialize<'de> for StreamStatus {
     where
         D: Deserializer<'de>,
     {
-        let value = String::deserialize(deserializer)?;
-        Ok(Self::from(value.as_str()))
+        let value = Cow::<'de, str>::deserialize(deserializer)?;
+        Ok(Self::from(value.as_ref()))
     }
 }
 
@@ -248,209 +249,229 @@ impl<'de> Deserialize<'de> for StreamStatus {
 mod tests {
     use super::*;
 
-        fn sample_status() -> ServerStatus {
-            ServerStatus {
-                server: Server {
-                    server: ServerInfo {
+    fn sample_status() -> ServerStatus {
+        ServerStatus {
+            server: Server {
+                server: ServerInfo {
+                    host: Host {
+                        arch: "x86_64".into(),
+                        ip: "127.0.0.1".into(),
+                        mac: "aa:bb:cc:dd:ee:ff".into(),
+                        name: "snap-host".into(),
+                        os: "Linux".into(),
+                    },
+                    snapserver: Snapserver::default(),
+                },
+                groups: vec![Group {
+                    id: "group-1".into(),
+                    name: "Main".into(),
+                    stream_id: "stream-1".into(),
+                    muted: false,
+                    clients: vec![Client {
+                        id: "client-1".into(),
+                        connected: true,
+                        config: ClientConfig {
+                            instance: 1,
+                            latency: 0,
+                            name: "Living Room".into(),
+                            volume: Volume {
+                                muted: false,
+                                percent: 55,
+                            },
+                        },
                         host: Host {
                             arch: "x86_64".into(),
-                            ip: "127.0.0.1".into(),
-                            mac: "aa:bb:cc:dd:ee:ff".into(),
-                            name: "snap-host".into(),
+                            ip: "127.0.0.2".into(),
+                            mac: "11:22:33:44:55:66".into(),
+                            name: "speaker".into(),
                             os: "Linux".into(),
                         },
-                        snapserver: Snapserver::default(),
-                    },
-                    groups: vec![Group {
-                        id: "group-1".into(),
-                        name: "Main".into(),
-                        stream_id: "stream-1".into(),
-                        muted: false,
-                        clients: vec![Client {
-                            id: "client-1".into(),
-                            connected: true,
-                            config: ClientConfig {
-                                instance: 1,
-                                latency: 0,
-                                name: "Living Room".into(),
-                                volume: Volume {
-                                    muted: false,
-                                    percent: 55,
-                                },
-                            },
-                            host: Host {
-                                arch: "x86_64".into(),
-                                ip: "127.0.0.2".into(),
-                                mac: "11:22:33:44:55:66".into(),
-                                name: "speaker".into(),
-                                os: "Linux".into(),
-                            },
-                            snapclient: Snapclient {
-                                name: "snapclient".into(),
-                                protocol_version: crate::PROTOCOL_VERSION,
-                                version: "1.0.0".into(),
-                            },
-                            last_seen: LastSeen { sec: 1, usec: 2 },
-                        }],
-                    }],
-                    streams: vec![Stream {
-                        id: "stream-1".into(),
-                        properties: Some(StreamProperties {
-                            playback_status: Some("Playing".into()),
-                            loop_status: Some("None".into()),
-                            shuffle: Some(false),
-                            volume: Some(42),
-                            mute: Some(false),
-                            rate: Some(1.0),
-                            position: Some(12.5),
-                            can_go_next: true,
-                            can_go_previous: true,
-                            can_play: true,
-                            can_pause: true,
-                            can_seek: true,
-                            can_control: true,
-                            metadata: Some(serde_json::json!({"title":"Song"})),
-                        }),
-                        status: StreamStatus::Playing,
-                        uri: StreamUri {
-                            fragment: "frag".into(),
-                            host: "localhost".into(),
-                            path: "/music".into(),
-                            query: HashMap::from([(String::from("codec"), String::from("flac"))]),
-                            raw: "tcp://localhost/music?codec=flac#frag".into(),
-                            scheme: "tcp".into(),
+                        snapclient: Snapclient {
+                            name: "snapclient".into(),
+                            protocol_version: crate::PROTOCOL_VERSION,
+                            version: "1.0.0".into(),
                         },
+                        last_seen: LastSeen { sec: 1, usec: 2 },
                     }],
-                },
-            }
+                }],
+                streams: vec![Stream {
+                    id: "stream-1".into(),
+                    properties: Some(StreamProperties {
+                        playback_status: Some("Playing".into()),
+                        loop_status: Some("None".into()),
+                        shuffle: Some(false),
+                        volume: Some(42),
+                        mute: Some(false),
+                        rate: Some(1.0),
+                        position: Some(12.5),
+                        can_go_next: true,
+                        can_go_previous: true,
+                        can_play: true,
+                        can_pause: true,
+                        can_seek: true,
+                        can_control: true,
+                        metadata: Some(serde_json::json!({"title":"Song"})),
+                    }),
+                    status: StreamStatus::Playing,
+                    uri: StreamUri {
+                        fragment: "frag".into(),
+                        host: "localhost".into(),
+                        path: "/music".into(),
+                        query: HashMap::from([(String::from("codec"), String::from("flac"))]),
+                        raw: "tcp://localhost/music?codec=flac#frag".into(),
+                        scheme: "tcp".into(),
+                    },
+                }],
+            },
         }
+    }
 
-        #[test]
-        fn server_status_round_trip_json() {
-            let status = sample_status();
-            let json = serde_json::to_string(&status).unwrap();
-            let decoded: ServerStatus = serde_json::from_str(&json).unwrap();
-            assert_eq!(decoded.server.streams.len(), 1);
-            assert_eq!(decoded.server.groups.len(), 1);
-            assert_eq!(decoded.server.streams[0].status, StreamStatus::Playing);
-            assert_eq!(
-                decoded.server.streams[0]
-                    .properties
-                    .as_ref()
-                    .unwrap()
-                    .playback_status
-                    .as_deref(),
-                Some("Playing")
-            );
-        }
+    #[test]
+    fn server_status_round_trip_json() {
+        let status = sample_status();
+        let json = serde_json::to_string(&status).unwrap();
+        let decoded: ServerStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.server.streams.len(), 1);
+        assert_eq!(decoded.server.groups.len(), 1);
+        assert_eq!(decoded.server.streams[0].status, StreamStatus::Playing);
+        assert_eq!(
+            decoded.server.streams[0]
+                .properties
+                .as_ref()
+                .unwrap()
+                .playback_status
+                .as_deref(),
+            Some("Playing")
+        );
+    }
 
-        #[test]
-        fn stream_status_from_str_maps_known_and_unknown() {
-            assert_eq!(StreamStatus::from("playing"), StreamStatus::Playing);
-            assert_eq!(StreamStatus::from("PlAyInG"), StreamStatus::Playing);
-            assert_eq!(StreamStatus::from("idle"), StreamStatus::Idle);
-            assert_eq!(StreamStatus::from("disabled"), StreamStatus::Disabled);
-            assert_eq!(StreamStatus::from("paused"), StreamStatus::Unknown);
-        }
+    #[test]
+    fn stream_status_from_str_maps_known_and_unknown() {
+        assert_eq!(StreamStatus::from("playing"), StreamStatus::Playing);
+        assert_eq!(StreamStatus::from("PlAyInG"), StreamStatus::Playing);
+        assert_eq!(StreamStatus::from("idle"), StreamStatus::Idle);
+        assert_eq!(StreamStatus::from("disabled"), StreamStatus::Disabled);
+        assert_eq!(StreamStatus::from("paused"), StreamStatus::Unknown);
+    }
 
-        #[test]
-        fn serde_unknown_stream_status_maps_to_unknown() {
-            let stream = r#"{
+    #[test]
+    fn serde_unknown_stream_status_maps_to_unknown() {
+        let stream = r#"{
                 "id":"s1",
                 "status":"paused",
                 "uri":{"raw":"tcp://localhost","scheme":"tcp"}
             }"#;
-            let decoded: Stream = serde_json::from_str(stream).unwrap();
-            assert_eq!(decoded.status, StreamStatus::Unknown);
-        }
+        let decoded: Stream = serde_json::from_str(stream).unwrap();
+        assert_eq!(decoded.status, StreamStatus::Unknown);
+    }
 
-        #[test]
-        fn unknown_status_string_is_consistent_for_manual_and_serde_paths() {
-            assert_eq!(StreamStatus::from("paused"), StreamStatus::Unknown);
-            let stream = r#"{
+    #[test]
+    fn unknown_status_string_is_consistent_for_manual_and_serde_paths() {
+        assert_eq!(StreamStatus::from("paused"), StreamStatus::Unknown);
+        let stream = r#"{
                 "id":"s1",
                 "status":"paused",
                 "uri":{"raw":"tcp://localhost","scheme":"tcp"}
             }"#;
-            let decoded: Stream = serde_json::from_str(stream).unwrap();
-            assert_eq!(decoded.status, StreamStatus::Unknown);
-        }
+        let decoded: Stream = serde_json::from_str(stream).unwrap();
+        assert_eq!(decoded.status, StreamStatus::Unknown);
+    }
 
-        #[test]
-        fn unknown_status_serializes_to_unknown() {
-            let status = StreamStatus::Unknown;
-            let encoded = serde_json::to_string(&status).unwrap();
-            assert_eq!(encoded, "\"unknown\"");
-        }
+    #[test]
+    fn unknown_status_serializes_to_unknown() {
+        let status = StreamStatus::Unknown;
+        let encoded = serde_json::to_string(&status).unwrap();
+        assert_eq!(encoded, "\"unknown\"");
+    }
 
-        #[test]
-        fn unknown_status_string_behaves_differently_for_manual_vs_serde_paths() {
-            assert_eq!(StreamStatus::from("paused"), StreamStatus::Unknown);
-            let stream = r#"{
+    #[test]
+    fn serde_stream_status_is_case_insensitive_for_known_values() {
+        let disabled = r#"{
                 "id":"s1",
-                "status":"paused",
+                "status":"DiSaBlEd",
                 "uri":{"raw":"tcp://localhost","scheme":"tcp"}
             }"#;
-            assert!(serde_json::from_str::<Stream>(stream).is_err());
-        }
+        let decoded: Stream = serde_json::from_str(disabled).unwrap();
+        assert_eq!(decoded.status, StreamStatus::Disabled);
 
-        #[test]
-        fn missing_defaulted_fields_are_filled() {
-            let client = r#"{
+        let idle = r#"{
+                "id":"s2",
+                "status":"IDLE",
+                "uri":{"raw":"tcp://localhost","scheme":"tcp"}
+            }"#;
+        let decoded: Stream = serde_json::from_str(idle).unwrap();
+        assert_eq!(decoded.status, StreamStatus::Idle);
+    }
+
+    #[test]
+    fn missing_defaulted_fields_are_filled() {
+        let client = r#"{
                 "id":"c1",
                 "connected":true,
                 "config":{"latency":0,"name":"N","volume":{"muted":false,"percent":50}},
                 "host":{}
             }"#;
-            let decoded: Client = serde_json::from_str(client).unwrap();
-            assert_eq!(decoded.snapclient.name, "");
-            assert_eq!(decoded.snapclient.protocol_version, 0);
-            assert_eq!(decoded.last_seen.sec, 0);
-            assert_eq!(decoded.last_seen.usec, 0);
-            assert_eq!(decoded.config.instance, 0);
-            assert_eq!(decoded.host.name, "");
-        }
+        let decoded: Client = serde_json::from_str(client).unwrap();
+        assert_eq!(decoded.snapclient.name, "");
+        assert_eq!(decoded.snapclient.protocol_version, 0);
+        assert_eq!(decoded.last_seen.sec, 0);
+        assert_eq!(decoded.last_seen.usec, 0);
+        assert_eq!(decoded.config.instance, 0);
+        assert_eq!(decoded.host.name, "");
+    }
 
-        #[test]
-        fn missing_required_fields_fail() {
-            let stream_missing_status = r#"{
+    #[test]
+    fn missing_required_fields_fail() {
+        let stream_missing_status = r#"{
                 "id":"s1",
                 "uri":{"raw":"tcp://localhost","scheme":"tcp"}
             }"#;
-            assert!(serde_json::from_str::<Stream>(stream_missing_status).is_err());
+        assert!(serde_json::from_str::<Stream>(stream_missing_status).is_err());
 
-            let stream_uri_missing_raw = r#"{
+        let stream_uri_missing_raw = r#"{
                 "id":"s1",
                 "status":"idle",
                 "uri":{"scheme":"tcp"}
             }"#;
-            assert!(serde_json::from_str::<Stream>(stream_uri_missing_raw).is_err());
-        }
+        assert!(serde_json::from_str::<Stream>(stream_uri_missing_raw).is_err());
+    }
 
-        #[test]
-        fn unknown_fields_are_ignored_for_forward_compatibility() {
-            let stream = r#"{
+    #[test]
+    fn unknown_fields_are_ignored_for_forward_compatibility() {
+        let stream = r#"{
                 "id":"s1",
                 "status":"idle",
                 "uri":{"raw":"tcp://localhost","scheme":"tcp"},
                 "extra":"ignored"
             }"#;
-            let decoded: Stream = serde_json::from_str(stream).unwrap();
-            assert_eq!(decoded.id, "s1");
-            assert_eq!(decoded.status, StreamStatus::Idle);
-            assert_eq!(decoded.uri.raw, "tcp://localhost");
-        }
+        let decoded: Stream = serde_json::from_str(stream).unwrap();
+        assert_eq!(decoded.id, "s1");
+        assert_eq!(decoded.status, StreamStatus::Idle);
+        assert_eq!(decoded.uri.raw, "tcp://localhost");
+    }
 
-        #[test]
-        fn volume_values_are_preserved_at_proto_layer() {
-            let stream_props = r#"{
+    #[test]
+    fn volume_values_are_preserved_at_proto_layer() {
+        let stream_props = r#"{
                 "playback_status":"Playing",
                 "volume":65535
             }"#;
-            let props: StreamProperties = serde_json::from_str(stream_props).unwrap();
-            assert_eq!(props.volume, Some(u16::MAX));
-        }
+        let props: StreamProperties = serde_json::from_str(stream_props).unwrap();
+        assert_eq!(props.volume, Some(u16::MAX));
     }
+
+    #[test]
+    fn snapserver_default_tracks_protocol_constants() {
+        let snapserver = Snapserver::default();
+        assert_eq!(snapserver.name, "snapcast-rs");
+        assert_eq!(snapserver.protocol_version, crate::PROTOCOL_VERSION);
+        assert_eq!(
+            snapserver.control_protocol_version,
+            crate::CONTROL_PROTOCOL_VERSION
+        );
+        assert_eq!(snapserver.version, env!("CARGO_PKG_VERSION"));
+    }
+}
 
 /// Parsed stream URI components.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -475,48 +496,143 @@ pub struct StreamUri {
 }
 
 /// Stream properties (MPRIS-style metadata and capabilities).
+///
+/// Field names are camelCase on the wire (`playbackStatus`, `canControl`, …), as in
+/// the C++ snapserver's control API; unset fields are omitted, not `null`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StreamProperties {
     /// Playback status (Playing, Paused, Stopped).
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "playback_status",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub playback_status: Option<String>,
     /// Loop status (None, Track, Playlist).
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "loop_status",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub loop_status: Option<String>,
     /// Shuffle mode.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shuffle: Option<bool>,
     /// Volume (0–100).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<u16>,
     /// Mute state.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mute: Option<bool>,
     /// Playback rate.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate: Option<f64>,
     /// Position in seconds.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<f64>,
     /// Can skip to next track.
-    #[serde(default)]
+    #[serde(default, alias = "can_go_next")]
     pub can_go_next: bool,
     /// Can skip to previous track.
-    #[serde(default)]
+    #[serde(default, alias = "can_go_previous")]
     pub can_go_previous: bool,
     /// Can start playback.
-    #[serde(default)]
+    #[serde(default, alias = "can_play")]
     pub can_play: bool,
     /// Can pause playback.
-    #[serde(default)]
+    #[serde(default, alias = "can_pause")]
     pub can_pause: bool,
     /// Can seek within track.
-    #[serde(default)]
+    #[serde(default, alias = "can_seek")]
     pub can_seek: bool,
     /// Can control playback at all.
-    #[serde(default)]
+    #[serde(default, alias = "can_control")]
     pub can_control: bool,
     /// Track metadata (artist, title, album, etc.).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<serde_json::Value>,
+}
+
+#[cfg(test)]
+mod stream_properties_tests {
+    use super::*;
+
+    #[test]
+    fn stream_properties_use_the_cpp_field_names() {
+        let props = StreamProperties {
+            playback_status: Some("playing".into()),
+            can_control: true,
+            can_go_next: true,
+            metadata: Some(serde_json::json!({"title": "Song"})),
+            ..StreamProperties::default()
+        };
+        let json = serde_json::to_value(&props).unwrap();
+        assert_eq!(json["playbackStatus"], "playing");
+        assert_eq!(json["canControl"], true);
+        assert_eq!(json["canGoNext"], true);
+        assert_eq!(json["metadata"]["title"], "Song");
+        assert!(json.get("playback_status").is_none());
+    }
+
+    #[test]
+    fn unset_stream_properties_are_omitted() {
+        // Snapweb treats a present `metadata` key as an object; `null` breaks it.
+        let json = serde_json::to_value(StreamProperties::default()).unwrap();
+        for key in [
+            "metadata",
+            "playbackStatus",
+            "loopStatus",
+            "volume",
+            "position",
+        ] {
+            assert!(json.get(key).is_none(), "{key} must be omitted: {json}");
+        }
+    }
+
+    #[test]
+    fn stream_properties_still_parse_legacy_snake_case() {
+        let props: StreamProperties = serde_json::from_value(serde_json::json!({
+            "playback_status": "playing", "can_go_next": true
+        }))
+        .unwrap();
+        assert_eq!(props.playback_status.as_deref(), Some("playing"));
+        assert!(props.can_go_next);
+    }
+
+    #[test]
+    fn stream_properties_parse_all_legacy_snake_case_aliases() {
+        let props: StreamProperties = serde_json::from_value(serde_json::json!({
+            "playback_status": "playing",
+            "loop_status": "none",
+            "can_go_next": true,
+            "can_go_previous": true,
+            "can_play": true,
+            "can_pause": true,
+            "can_seek": true,
+            "can_control": true
+        }))
+        .unwrap();
+        assert_eq!(props.playback_status.as_deref(), Some("playing"));
+        assert_eq!(props.loop_status.as_deref(), Some("none"));
+        assert!(props.can_go_next);
+        assert!(props.can_go_previous);
+        assert!(props.can_play);
+        assert!(props.can_pause);
+        assert!(props.can_seek);
+        assert!(props.can_control);
+    }
+
+    #[test]
+    fn stream_properties_parse_cpp_json() {
+        let props: StreamProperties = serde_json::from_value(serde_json::json!({
+            "playbackStatus": "paused", "canPause": true, "loopStatus": "none",
+            "metadata": {"artist": ["A", "B"]}
+        }))
+        .unwrap();
+        assert_eq!(props.playback_status.as_deref(), Some("paused"));
+        assert!(props.can_pause);
+        assert_eq!(props.loop_status.as_deref(), Some("none"));
+        assert_eq!(props.metadata.unwrap()["artist"][1], "B");
+    }
 }

@@ -69,16 +69,24 @@ pub fn start(
     }))
 }
 
-fn compute_chunk_params(format: SampleFormat, chunk_frames: usize) -> Result<(usize, std::time::Duration)> {
+fn compute_chunk_params(
+    format: SampleFormat,
+    chunk_frames: usize,
+) -> Result<(usize, std::time::Duration)> {
     let frame_size = format.frame_size() as usize;
     ensure!(format.rate() > 0, "file stream requires sample rate > 0");
     ensure!(frame_size > 0, "file stream requires non-zero frame size");
     ensure!(chunk_frames > 0, "file stream requires chunk_frames > 0");
 
-    let chunk_bytes = chunk_frames.saturating_mul(frame_size);
+    let chunk_bytes = chunk_frames
+        .checked_mul(frame_size)
+        .ok_or_else(|| anyhow::anyhow!("file stream chunk size overflow"))?;
     ensure!(chunk_bytes > 0, "file stream chunk size must be > 0 bytes");
 
-    let chunk_micros = (chunk_frames as u64).saturating_mul(1_000_000) / format.rate() as u64;
+    let chunk_micros = (chunk_frames as u64)
+        .checked_mul(1_000_000)
+        .ok_or_else(|| anyhow::anyhow!("file stream chunk duration overflow"))?
+        / format.rate() as u64;
     ensure!(
         chunk_micros > 0,
         "file stream chunk duration must be > 0µs for pacing"
@@ -137,8 +145,28 @@ mod tests {
         let err = compute_chunk_params(SampleFormat::new(48_000, 16, 2), 0).unwrap_err();
         assert!(err.to_string().contains("chunk_frames > 0"));
 
+        let err = compute_chunk_params(SampleFormat::new(48_000, 0, 2), 960).unwrap_err();
+        assert!(err.to_string().contains("non-zero frame size"));
+
         let err = compute_chunk_params(SampleFormat::new(2_000_000, 16, 2), 1).unwrap_err();
         assert!(err.to_string().contains("chunk duration must be > 0"));
+    }
+
+    #[test]
+    fn compute_chunk_params_rejects_chunk_size_overflow() {
+        let err = compute_chunk_params(SampleFormat::new(48_000, 16, 2), usize::MAX).unwrap_err();
+        assert!(err.to_string().contains("chunk size overflow"));
+    }
+
+    #[test]
+    fn compute_chunk_params_handles_duration_upper_bounds() {
+        let result = compute_chunk_params(SampleFormat::new(1, 8, 1), usize::MAX);
+        if cfg!(target_pointer_width = "64") {
+            let err = result.unwrap_err();
+            assert!(err.to_string().contains("chunk duration overflow"));
+        } else {
+            assert!(result.is_ok());
+        }
     }
 
     #[test]
@@ -225,7 +253,9 @@ mod tests {
         std::fs::write(&path, &wav).unwrap();
 
         let mut file = tokio::fs::File::open(&path).await.unwrap();
-        let err = seek_past_wav_header_if_present(&mut file).await.unwrap_err();
+        let err = seek_past_wav_header_if_present(&mut file)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("missing data chunk"));
 
         let _ = std::fs::remove_file(path);

@@ -26,12 +26,13 @@ const MAX_BUFFERED_MESSAGES: usize = 64;
 struct FrameReader {
     header: [u8; BaseMessage::HEADER_SIZE],
     header_read: usize,
+    payload_buf: Vec<u8>,
     payload: Option<IncomingPayload>,
 }
 
 struct IncomingPayload {
     base: BaseMessage,
-    bytes: Vec<u8>,
+    len: usize,
     read: usize,
 }
 
@@ -49,19 +50,24 @@ impl FrameReader {
                 BaseMessage::read_from(&mut &self.header[..]).context("parsing header")?;
             base.received = steady_time_of_day();
             ensure_payload_size(base.size)?;
+            let len = base.size as usize;
+            if self.payload_buf.len() < len {
+                self.payload_buf.resize(len, 0);
+            }
             self.payload = Some(IncomingPayload {
-                bytes: vec![0; base.size as usize],
                 base,
+                len,
                 read: 0,
             });
         }
 
         let payload = self.payload.as_mut().expect("header has been read");
-        read_remaining(reader, &mut payload.bytes, &mut payload.read)
+        read_remaining(reader, &mut self.payload_buf[..payload.len], &mut payload.read)
             .await
             .context("reading payload")?;
         let payload = self.payload.take().expect("payload has been read");
-        factory::deserialize(payload.base, &payload.bytes).context("deserializing frame")
+        factory::deserialize(payload.base, &self.payload_buf[..payload.len])
+            .context("deserializing frame")
     }
 }
 
@@ -223,10 +229,9 @@ impl TcpConnection {
 
     /// Establish the TCP connection.
     pub async fn connect(&mut self) -> Result<()> {
-        let addr = format!("{}:{}", self.host, self.port);
-        let stream = TcpStream::connect(&addr)
+        let stream = TcpStream::connect((self.host.as_str(), self.port))
             .await
-            .with_context(|| format!("connecting to {addr}"))?;
+            .with_context(|| format!("connecting to {}:{}", self.host, self.port))?;
         self.disconnect();
         self.stream = Some(stream);
         self.next_id = 1;
@@ -752,6 +757,43 @@ mod tests {
             assert_eq!(msg.base.refers_to, id);
             assert_eq!(msg.base.id, 99);
         }
+    }
+
+    #[tokio::test]
+    async fn request_backlog_full_errors_and_preserves_buffered_order() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let request = read_frame(&mut sock).await.unwrap();
+            for id in 1..=65u16 {
+                write_time(&mut sock, id, request.base.id.wrapping_add(1)).await;
+            }
+        });
+
+        let mut conn = TcpConnection::new("127.0.0.1", addr.port());
+        conn.connect().await.unwrap();
+        let err = conn
+            .send_request(
+                MessageType::Time,
+                &MessagePayload::Time(Time::new()),
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "request message backlog full; drain it with recv"
+        );
+        for id in 1..=64u16 {
+            let msg = tokio::time::timeout(Duration::from_secs(2), conn.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(msg.base.id, id);
+        }
+
+        server.await.unwrap();
     }
 
     // ---- steady-clock helpers ----

@@ -2,7 +2,7 @@
 //!
 //! Sent from server to client. Contains a timestamp and encoded audio data.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 
 use crate::message::base::ProtoError;
 use crate::message::wire;
@@ -28,6 +28,22 @@ impl WireChunk {
         let timestamp = Timeval::read_from(r)?;
         let payload = wire::read_bytes(r)?;
         Ok(Self { timestamp, payload })
+    }
+
+    /// Deserialize a wire chunk from a byte slice.
+    ///
+    /// Reads one wire chunk payload from the start of `bytes` and ignores
+    /// trailing bytes (for example contiguous following frames).
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, ProtoError> {
+        let mut cursor = io::Cursor::new(bytes);
+        Self::read_from(&mut cursor)
+    }
+
+    /// Serialize as payload bytes.
+    pub fn to_wire_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+        let mut buf = Vec::with_capacity(self.wire_size() as usize);
+        self.write_to(&mut buf)?;
+        Ok(buf)
     }
 
     /// Serialize a wire chunk to a writer.
@@ -100,6 +116,18 @@ mod tests {
     }
 
     #[test]
+    fn to_wire_bytes_matches_write_to_output() {
+        let msg = WireChunk {
+            timestamp: Timeval { sec: 2, usec: 3 },
+            payload: vec![0xAA, 0xBB, 0xCC],
+        };
+        let mut via_write = Vec::new();
+        msg.write_to(&mut via_write).unwrap();
+        let via_bytes = msg.to_wire_bytes().unwrap();
+        assert_eq!(via_bytes, via_write);
+    }
+
+    #[test]
     fn empty_payload_round_trip() {
         let original = WireChunk {
             timestamp: Timeval { sec: 7, usec: 11 },
@@ -119,6 +147,14 @@ mod tests {
             WireChunk::read_from(&mut cursor),
             Err(ProtoError::Io(_))
         ));
+    }
+
+    #[test]
+    fn from_slice_short_input_is_io_error() {
+        for n in 0..12 {
+            let err = WireChunk::from_slice(&[0u8; 12][..n]).unwrap_err();
+            assert!(matches!(err, ProtoError::Io(_)), "n={n}, err={err:?}");
+        }
     }
 
     #[test]
@@ -149,6 +185,35 @@ mod tests {
             WireChunk::read_from(&mut cursor),
             Err(ProtoError::PayloadTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn from_slice_accepts_trailing_bytes() {
+        let msg = WireChunk {
+            timestamp: Timeval { sec: 4, usec: 5 },
+            payload: vec![0x11, 0x22],
+        };
+        let mut buf = msg.to_wire_bytes().unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+        let decoded = WireChunk::from_slice(&buf).unwrap();
+        assert_eq!(decoded, msg);
+    }
+
+    #[test]
+    fn read_from_consumes_only_payload_and_leaves_trailing_bytes() {
+        let msg = WireChunk {
+            timestamp: Timeval { sec: 4, usec: 5 },
+            payload: vec![0x11, 0x22],
+        };
+        let mut buf = msg.to_wire_bytes().unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+        let mut cursor = std::io::Cursor::new(buf);
+        let decoded = WireChunk::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, msg);
+        let mut trailing = [0u8; 2];
+        use std::io::Read as _;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing, [0xAA, 0xBB]);
     }
 
     #[test]

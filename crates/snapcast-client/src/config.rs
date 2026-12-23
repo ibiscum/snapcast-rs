@@ -4,8 +4,12 @@ use std::path::PathBuf;
 
 use snapcast_proto::SampleFormat;
 
+const DEFAULT_PCM_DEVICE_INDEX: i32 = -1;
+const DEFAULT_PCM_DEVICE_NAME: &str = "default";
+const DEFAULT_INSTANCE: u32 = 1;
+
 /// Server connection settings.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerSettings {
     /// Connection scheme.
     ///
@@ -42,7 +46,7 @@ pub struct ServerSettings {
 }
 
 /// Authentication credentials.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Auth {
     /// Auth scheme (e.g. "Basic").
     pub scheme: String,
@@ -65,7 +69,7 @@ pub enum MixerMode {
 }
 
 /// Mixer settings.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MixerSettings {
     /// Mixer mode.
     pub mode: MixerMode,
@@ -74,7 +78,7 @@ pub struct MixerSettings {
 }
 
 /// PCM device identifier.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PcmDevice {
     /// Device index (-1 for default).
     pub idx: i32,
@@ -87,15 +91,15 @@ pub struct PcmDevice {
 impl Default for PcmDevice {
     fn default() -> Self {
         Self {
-            idx: -1,
-            name: "default".into(),
+            idx: DEFAULT_PCM_DEVICE_INDEX,
+            name: DEFAULT_PCM_DEVICE_NAME.into(),
             description: String::new(),
         }
     }
 }
 
 /// Audio player settings.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlayerSettings {
     /// Backend name (e.g. "alsa", "coreaudio").
     pub player_name: String,
@@ -112,7 +116,7 @@ pub struct PlayerSettings {
 }
 
 /// Logging settings.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoggingSettings {
     /// Log sink: "stdout", "stderr", "null", "file:\<path\>".
     pub sink: String,
@@ -131,7 +135,7 @@ impl Default for LoggingSettings {
 
 /// Daemon settings (Unix only).
 #[cfg(unix)]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DaemonSettings {
     /// Process priority [-20..19], None if not daemonizing.
     pub priority: Option<i32>,
@@ -140,7 +144,7 @@ pub struct DaemonSettings {
 }
 
 /// Top-level client settings.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientSettings {
     /// Instance id when running multiple clients on one host.
     pub instance: u32,
@@ -178,7 +182,7 @@ impl Default for ServerSettings {
 impl Default for ClientSettings {
     fn default() -> Self {
         Self {
-            instance: 1,
+            instance: DEFAULT_INSTANCE,
             host_id: String::new(),
             server: ServerSettings::default(),
             player: PlayerSettings::default(),
@@ -311,46 +315,6 @@ mod tests {
         };
 
         let cloned = original.clone();
-
-        assert_eq!(cloned.instance, original.instance);
-        assert_eq!(cloned.host_id, original.host_id);
-        assert_eq!(cloned.server.scheme, original.server.scheme);
-        assert_eq!(cloned.server.host, original.server.host);
-        assert_eq!(cloned.server.port, original.server.port);
-        let cloned_auth = cloned.server.auth.expect("missing auth after clone");
-        let original_auth = original.server.auth.expect("missing auth in original");
-        assert_eq!(cloned_auth.scheme, original_auth.scheme);
-        assert_eq!(cloned_auth.param, original_auth.param);
-        assert_eq!(
-            cloned.server.server_certificate,
-            original.server.server_certificate
-        );
-        assert_eq!(cloned.server.certificate, original.server.certificate);
-        assert_eq!(cloned.server.certificate_key, original.server.certificate_key);
-        assert_eq!(cloned.server.key_password, original.server.key_password);
-        assert_eq!(cloned.player.player_name, original.player.player_name);
-        assert_eq!(cloned.player.parameter, original.player.parameter);
-        assert_eq!(cloned.player.latency, original.player.latency);
-        assert_eq!(cloned.player.pcm_device.idx, original.player.pcm_device.idx);
-        assert_eq!(cloned.player.pcm_device.name, original.player.pcm_device.name);
-        assert_eq!(
-            cloned.player.pcm_device.description,
-            original.player.pcm_device.description
-        );
-        assert_eq!(cloned.player.sample_format, original.player.sample_format);
-        assert_eq!(cloned.player.mixer.mode, original.player.mixer.mode);
-        assert_eq!(cloned.player.mixer.parameter, original.player.mixer.parameter);
-        assert_eq!(cloned.logging.sink, original.logging.sink);
-        assert_eq!(cloned.logging.filter, original.logging.filter);
-        #[cfg(unix)]
-        assert_eq!(
-            cloned.daemon.as_ref().and_then(|d| d.priority),
-            original.daemon.as_ref().and_then(|d| d.priority)
-        );
-        #[cfg(unix)]
-        assert_eq!(
-            cloned.daemon.as_ref().and_then(|d| d.user.clone()),
-            original.daemon.as_ref().and_then(|d| d.user.clone())
-        );
+        assert_eq!(cloned, original);
     }
 }

@@ -27,6 +27,7 @@ This matrix is derived from each crate's `[features]` section and shows what eac
 |---|---|---|---|
 | `default` | `flac` | — | — |
 | `flac` | — | `flacenc` | — |
+| `flac-rusty` | — | `rusty_flac` | — |
 | `opus` | — | `audiopus`, `audiopus_sys` | — |
 | `vorbis` | — | `vorbis_rs`, `ogg` | — |
 | `f32lz4` | — | `lz4_flex` | — |
@@ -43,6 +44,7 @@ This matrix is derived from each crate's `[features]` section and shows what eac
 | `websocket` | — | — | `snapcast-client/websocket` |
 | `tls` | — | — | `snapcast-client/tls` |
 | `resampler` | — | — | `snapcast-client/resampler` |
+| `adaptive-resampling` | `resampler` | — | `snapcast-client/adaptive-resampling` |
 | `custom-protocol` | — | — | `snapcast-client/custom-protocol` |
 | `encryption` | — | — | `snapcast-client/encryption` |
 
@@ -52,6 +54,7 @@ This matrix is derived from each crate's `[features]` section and shows what eac
 |---|---|---|---|
 | `default` | `mdns` | — | `snapcast-server/default` |
 | `flac` | — | — | `snapcast-server/flac` |
+| `flac-rusty` | — | — | `snapcast-server/flac-rusty` |
 | `opus` | — | — | `snapcast-server/opus` |
 | `vorbis` | — | — | `snapcast-server/vorbis` |
 | `f32lz4` | — | — | `snapcast-server/f32lz4` |
@@ -65,3 +68,4 @@ This matrix is derived from each crate's `[features]` section and shows what eac
 |---|---|---|---|
 | `custom-protocol` | — | — | `snapcast-proto/custom-protocol`, `snapcast-client/custom-protocol`, `snapcast-server/custom-protocol` |
 | `encryption` | — | — | `snapcast-client/encryption`, `snapcast-server/encryption` |
+| `flac-rusty` | — | — | `snapcast-server/flac-rusty` |

@@ -132,11 +132,8 @@ async fn drain_audio_for(
 ) -> usize {
     let mut total = 0usize;
     loop {
-        match tokio::time::timeout(
-            std::time::Duration::from_millis(quiet_ms),
-            audio_rx.recv(),
-        )
-        .await
+        match tokio::time::timeout(std::time::Duration::from_millis(quiet_ms), audio_rx.recv())
+            .await
         {
             Ok(Some(frame)) => {
                 assert_eq!(frame.sample_rate, SAMPLE_RATE);
@@ -282,7 +279,10 @@ async fn muted_client_receives_no_audio() {
         ts += 10_000;
     }
     let muted_samples = drain_audio_for(&mut client.audio_rx, 300).await;
-    assert_eq!(muted_samples, 0, "muted client should receive no decoded audio");
+    assert_eq!(
+        muted_samples, 0,
+        "muted client should receive no decoded audio"
+    );
 
     // Unmute
     server

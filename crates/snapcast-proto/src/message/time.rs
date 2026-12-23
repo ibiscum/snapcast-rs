@@ -8,13 +8,13 @@
 //! The proto layer preserves this value as raw wire data; higher layers
 //! interpret it for sync/latency calculations.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 
 use crate::message::base::ProtoError;
 use crate::types::Timeval;
 
 /// Time sync message payload (8 bytes).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Time {
     /// Raw time/sync value.
     pub latency: Timeval,
@@ -26,9 +26,7 @@ impl Time {
 
     /// Create a new Time message with zero latency.
     pub fn new() -> Self {
-        Self {
-            latency: Timeval::default(),
-        }
+        Self::default()
     }
 
     /// Deserialize a Time message from a reader.
@@ -38,16 +36,26 @@ impl Time {
         })
     }
 
+    /// Deserialize a Time payload from a byte slice.
+    ///
+    /// Reads one Time payload from the start of `bytes` and ignores trailing
+    /// bytes (for example contiguous following frames).
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, ProtoError> {
+        let mut cursor = io::Cursor::new(bytes);
+        Self::read_from(&mut cursor)
+    }
+
+    /// Serialize as payload bytes.
+    pub fn to_wire_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+        let mut buf = Vec::with_capacity(Self::SIZE as usize);
+        self.write_to(&mut buf)?;
+        Ok(buf)
+    }
+
     /// Serialize a Time message to a writer.
     pub fn write_to<W: Write>(&self, w: &mut W) -> Result<(), ProtoError> {
         self.latency.write_to(w)?;
         Ok(())
-    }
-}
-
-impl Default for Time {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -123,7 +131,10 @@ mod tests {
     fn read_from_truncated_payload_is_io_error() {
         let truncated = [0u8; (Time::SIZE as usize) - 1];
         let mut cursor = std::io::Cursor::new(truncated);
-        assert!(matches!(Time::read_from(&mut cursor), Err(ProtoError::Io(_))));
+        assert!(matches!(
+            Time::read_from(&mut cursor),
+            Err(ProtoError::Io(_))
+        ));
     }
 
     #[test]
@@ -143,12 +154,55 @@ mod tests {
     }
 
     #[test]
+    fn to_wire_bytes_matches_write_to_output() {
+        let msg = Time {
+            latency: Timeval { sec: 42, usec: 7 },
+        };
+        let mut via_write = Vec::new();
+        msg.write_to(&mut via_write).unwrap();
+        let via_bytes = msg.to_wire_bytes().unwrap();
+        assert_eq!(via_bytes, via_write);
+    }
+
+    #[test]
+    fn from_slice_accepts_trailing_bytes() {
+        let msg = Time {
+            latency: Timeval { sec: 1, usec: 2 },
+        };
+        let mut buf = msg.to_wire_bytes().unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+        let decoded = Time::from_slice(&buf).unwrap();
+        assert_eq!(decoded, msg);
+    }
+
+    #[test]
+    fn from_slice_short_input_is_io_error() {
+        for n in 0..(Time::SIZE as usize) {
+            let err = Time::from_slice(&[0u8; Time::SIZE as usize][..n]).unwrap_err();
+            assert!(matches!(err, ProtoError::Io(_)), "n={n}, err={err:?}");
+        }
+    }
+
+    #[test]
+    fn read_from_consumes_only_payload_and_leaves_trailing_bytes() {
+        let msg = Time {
+            latency: Timeval { sec: 10, usec: 20 },
+        };
+        let mut buf = msg.to_wire_bytes().unwrap();
+        buf.extend_from_slice(&[0xAA, 0xBB]);
+        let mut cursor = std::io::Cursor::new(buf);
+        let decoded = Time::read_from(&mut cursor).unwrap();
+        assert_eq!(decoded, msg);
+        let mut trailing = [0u8; 2];
+        use std::io::Read as _;
+        cursor.read_exact(&mut trailing).unwrap();
+        assert_eq!(trailing, [0xAA, 0xBB]);
+    }
+
+    #[test]
     fn write_to_propagates_io_error() {
         let msg = Time {
-            latency: Timeval {
-                sec: 1,
-                usec: 2,
-            },
+            latency: Timeval { sec: 1, usec: 2 },
         };
         let mut writer = FailingWriter;
         assert!(matches!(msg.write_to(&mut writer), Err(ProtoError::Io(_))));

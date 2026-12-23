@@ -21,8 +21,8 @@ use crate::stream::SampleEncoding;
 /// header packets. We parse the first Ogg page to find the Vorbis identification
 /// header and extract sample rate and channels.
 ///
-/// Default bit depth is 16 (Vorbis is float internally; the C++ code defaults to 16).
-fn parse_vorbis_header(payload: &[u8]) -> Result<(SampleFormat, Vec<u8>)> {
+/// Decoder output is f32 (32-bit) to preserve Vorbis sample precision.
+fn parse_vorbis_header(payload: &[u8]) -> Result<SampleFormat> {
     // Find OggS capture pattern
     if payload.len() < 28 || &payload[0..4] != b"OggS" {
         bail!("not an Ogg bitstream");
@@ -67,6 +67,11 @@ fn parse_vorbis_header(payload: &[u8]) -> Result<(SampleFormat, Vec<u8>)> {
         bail!("not a Vorbis identification header");
     }
 
+    let version = u32::from_le_bytes(first_packet[7..11].try_into().unwrap());
+    if version != 0 {
+        bail!("unsupported Vorbis version {version}");
+    }
+
     let channels = first_packet[11] as u16;
     let sample_rate = u32::from_le_bytes(first_packet[12..16].try_into().unwrap());
 
@@ -77,7 +82,7 @@ fn parse_vorbis_header(payload: &[u8]) -> Result<(SampleFormat, Vec<u8>)> {
     // Vorbis is float internally; output as f32 to preserve full precision.
     let sf = SampleFormat::new(sample_rate, 32, channels);
 
-    Ok((sf, payload.to_vec()))
+    Ok(sf)
 }
 
 /// Vorbis audio decoder using symphonia.
@@ -85,17 +90,18 @@ pub struct VorbisDecoder {
     decoder: Box<dyn symphonia::core::codecs::audio::AudioDecoder>,
     sample_format: SampleFormat,
     packet_id: u64,
+    sample_scratch: Vec<f32>,
 }
 
 impl VorbisDecoder {
     fn from_header(header: &CodecHeader) -> Result<Self> {
-        let (sf, extra_data) = parse_vorbis_header(&header.payload)?;
+        let sf = parse_vorbis_header(&header.payload)?;
         let mut params = AudioCodecParameters::new();
         params
             .for_codec(CODEC_ID_VORBIS)
             .with_sample_rate(sf.rate())
             .with_channels(Channels::Discrete(sf.channels()))
-            .with_extra_data(extra_data.into_boxed_slice());
+            .with_extra_data(header.payload.clone().into_boxed_slice());
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(&params, &AudioDecoderOptions::default())
             .map_err(|e| anyhow::anyhow!("failed to create Vorbis decoder: {e}"))?;
@@ -103,6 +109,7 @@ impl VorbisDecoder {
             decoder,
             sample_format: sf,
             packet_id: 0,
+            sample_scratch: Vec::new(),
         })
     }
 }
@@ -125,7 +132,12 @@ impl Decoder for VorbisDecoder {
             "decode"
         );
 
-        let packet = Packet::new(0, Timestamp::new(self.packet_id as i64), Duration::ZERO, data.as_slice());
+        let packet = Packet::new(
+            0,
+            Timestamp::new(self.packet_id as i64),
+            Duration::ZERO,
+            data.as_slice(),
+        );
         self.packet_id += 1;
 
         let decoded = match self.decoder.decode(&packet) {
@@ -136,15 +148,18 @@ impl Decoder for VorbisDecoder {
             }
         };
 
-        let mut samples = vec![0.0_f32; decoded.samples_interleaved()];
-        decoded.copy_to_slice_interleaved(&mut samples);
+        let sample_count = decoded.samples_interleaved();
+        self.sample_scratch.resize(sample_count, 0.0);
+        decoded.copy_to_slice_interleaved(&mut self.sample_scratch);
 
-        let mut out = Vec::with_capacity(samples.len() * 4);
-        for s in samples {
-            out.extend_from_slice(&s.to_le_bytes());
+        data.resize(sample_count * 4, 0);
+        for (sample, out_chunk) in self
+            .sample_scratch
+            .iter()
+            .zip(data.chunks_exact_mut(4))
+        {
+            out_chunk.copy_from_slice(&sample.to_le_bytes());
         }
-
-        *data = out;
         Ok(true)
     }
 
@@ -161,9 +176,9 @@ pub fn create(header: &CodecHeader) -> Result<VorbisDecoder> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use symphonia::core::audio::{AudioBuffer, AudioSpec, Channels, GenericAudioBufferRef};
-    use symphonia::core::codecs::{CodecInfo, audio::AudioCodecParameters, audio::AudioDecoder};
+    use symphonia::core::audio::{AudioBuffer, AudioMut, AudioSpec, Channels, GenericAudioBufferRef};
     use symphonia::core::codecs::audio::FinalizeResult;
+    use symphonia::core::codecs::{CodecInfo, audio::AudioCodecParameters, audio::AudioDecoder};
     use symphonia::core::errors::{Error as SymphoniaError, Result as SymphoniaResult};
     use symphonia::core::packet::PacketRef;
 
@@ -197,8 +212,60 @@ mod tests {
             &self.params
         }
 
-        fn decode_ref(&mut self, _packet: &PacketRef<'_>) -> SymphoniaResult<GenericAudioBufferRef<'_>> {
+        fn decode_ref(
+            &mut self,
+            _packet: &PacketRef<'_>,
+        ) -> SymphoniaResult<GenericAudioBufferRef<'_>> {
             Err(SymphoniaError::DecodeError("forced decoder failure"))
+        }
+
+        fn finalize(&mut self) -> FinalizeResult {
+            FinalizeResult::default()
+        }
+
+        fn last_decoded(&self) -> GenericAudioBufferRef<'_> {
+            GenericAudioBufferRef::F32(&self.last)
+        }
+    }
+
+    struct FixedF32Decoder {
+        params: AudioCodecParameters,
+        last: AudioBuffer<f32>,
+    }
+
+    impl FixedF32Decoder {
+        fn new() -> Self {
+            let mut last = AudioBuffer::new(AudioSpec::new(48_000, Channels::Discrete(2)), 2);
+            last.resize_with_silence(2);
+            last.copy_from_slice_interleaved(&[0.25_f32, -0.5_f32, 0.75_f32, -1.0_f32]);
+            Self {
+                params: AudioCodecParameters::new(),
+                last,
+            }
+        }
+    }
+
+    impl AudioDecoder for FixedF32Decoder {
+        fn reset(&mut self) {}
+
+        fn codec_info(&self) -> &CodecInfo {
+            static CODEC_INFO: CodecInfo = CodecInfo {
+                short_name: "test",
+                long_name: "test",
+                profiles: &[],
+            };
+            &CODEC_INFO
+        }
+
+        fn codec_params(&self) -> &AudioCodecParameters {
+            &self.params
+        }
+
+        fn decode_ref(
+            &mut self,
+            _packet: &PacketRef<'_>,
+        ) -> SymphoniaResult<GenericAudioBufferRef<'_>> {
+            Ok(GenericAudioBufferRef::F32(&self.last))
         }
 
         fn finalize(&mut self) -> FinalizeResult {
@@ -215,6 +282,7 @@ mod tests {
             decoder: Box::new(AlwaysErrDecoder::new()),
             sample_format: SampleFormat::new(44_100, 32, 2),
             packet_id: 0,
+            sample_scratch: Vec::new(),
         }
     }
 
@@ -258,7 +326,7 @@ mod tests {
     #[test]
     fn parse_header_44100_2() {
         let payload = ogg_vorbis_header_44100_2();
-        let (sf, _) = parse_vorbis_header(&payload).unwrap();
+        let sf = parse_vorbis_header(&payload).unwrap();
         assert_eq!(sf.rate(), 44100);
         assert_eq!(sf.channels(), 2);
         assert_eq!(sf.bits(), 32);
@@ -288,7 +356,7 @@ mod tests {
         page.push(packet_len as u8);
         page.extend_from_slice(&vorbis_id);
 
-        let (sf, _) = parse_vorbis_header(&page).unwrap();
+        let sf = parse_vorbis_header(&page).unwrap();
         assert_eq!(sf.rate(), 48000);
         assert_eq!(sf.channels(), 6);
     }
@@ -327,6 +395,16 @@ mod tests {
         let channels_offset = 28 + 1 + 6 + 4;
         page[channels_offset] = 0;
         assert!(parse_vorbis_header(&page).is_err());
+    }
+
+    #[test]
+    fn invalid_vorbis_header_nonzero_version_fails() {
+        let mut page = ogg_vorbis_header_44100_2();
+        // Identification header version bytes in this helper layout.
+        let version_offset = 28 + 1 + 6;
+        page[version_offset..version_offset + 4].copy_from_slice(&1u32.to_le_bytes());
+        let err = parse_vorbis_header(&page).unwrap_err();
+        assert!(err.to_string().contains("unsupported Vorbis version"));
     }
 
     #[test]
@@ -396,5 +474,30 @@ mod tests {
         assert_eq!(dec.sample_format.rate(), 44_100);
         assert_eq!(dec.sample_format.bits(), 32);
         assert_eq!(dec.sample_format.channels(), 2);
+    }
+
+    #[test]
+    fn decode_success_reuses_output_and_sample_scratch_capacity() {
+        let mut dec = VorbisDecoder {
+            decoder: Box::new(FixedF32Decoder::new()),
+            sample_format: SampleFormat::new(48_000, 32, 2),
+            packet_id: 0,
+            sample_scratch: Vec::new(),
+        };
+        let mut data = vec![1, 2, 3];
+        assert!(dec.decode(&mut data).unwrap());
+        assert_eq!(data.len(), 16);
+        assert_eq!(f32::from_le_bytes(data[0..4].try_into().unwrap()), 0.25_f32);
+        assert_eq!(f32::from_le_bytes(data[4..8].try_into().unwrap()), -0.5_f32);
+        let out_capacity = data.capacity();
+        let scratch_capacity = dec.sample_scratch.capacity();
+        assert!(scratch_capacity >= 4);
+
+        data.clear();
+        data.extend_from_slice(&[9, 8, 7, 6, 5]);
+        assert!(dec.decode(&mut data).unwrap());
+        assert_eq!(data.len(), 16);
+        assert_eq!(data.capacity(), out_capacity);
+        assert_eq!(dec.sample_scratch.capacity(), scratch_capacity);
     }
 }

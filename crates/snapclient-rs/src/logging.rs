@@ -6,6 +6,7 @@
 //!   - level: trace, debug, info, notice, warning, error, fatal
 
 use anyhow::{Context, Result, bail};
+use std::borrow::Cow;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::EnvFilter;
 
@@ -18,16 +19,11 @@ fn convert_filter(filter: &str) -> Result<String> {
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .map(|part| {
-            let (tag, level) = part.rsplit_once(':').unwrap_or((part, "info"));
-            let tag = tag.trim();
-            let level = level.trim().to_lowercase();
-
-            let level = match level.as_str() {
-                "fatal" => "error",
-                "warning" => "warn",
-                "notice" => "info",
-                other => other,
-            };
+            let (tag, level) = part
+                .rsplit_once(':')
+                .map_or(("*", part), |(tag, level)| (tag.trim(), level.trim()));
+            anyhow::ensure!(!tag.is_empty(), "invalid empty log tag in '{part}'");
+            let level = normalized_level(level);
             level
                 .parse::<LevelFilter>()
                 .with_context(|| format!("invalid log level for tag '{tag}': {level}"))?;
@@ -35,27 +31,55 @@ fn convert_filter(filter: &str) -> Result<String> {
             if tag == "*" {
                 Ok(level.to_string())
             } else {
-                let tag_lower = tag.to_lowercase();
-                let module = match tag_lower.as_str() {
-                    "stream" => "snapcast_client::stream",
-                    "controller" => "snapcast_client::controller",
-                    "connection" => "snapcast_client::connection",
-                    "timeprovider" | "time_provider" => "snapcast_client::time_provider",
-                    "player" | "coreaudioplayer" | "alsaplayer" | "pulseplayer" => {
-                        "snapclient_rs::player"
-                    }
-                    "flac" | "flacdecoder" => "snapcast_client::decoder::flac",
-                    "opus" | "opusdecoder" => "snapcast_client::decoder::opus",
-                    "ogg" | "oggdecoder" => "snapcast_client::decoder::vorbis",
-                    "stats" | "latency" => "snapcast_client::stream",
-                    _ if tag.contains("::") => tag,
-                    other => other,
-                };
+                let module = normalize_tag(tag);
                 Ok(format!("{module}={level}"))
             }
         })
         .collect::<Result<Vec<_>>>()
         .map(|directives| directives.join(","))
+}
+
+fn normalized_level(level: &str) -> Cow<'_, str> {
+    if level.eq_ignore_ascii_case("fatal") {
+        Cow::Borrowed("error")
+    } else if level.eq_ignore_ascii_case("warning") {
+        Cow::Borrowed("warn")
+    } else if level.eq_ignore_ascii_case("notice") {
+        Cow::Borrowed("info")
+    } else if level.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(level.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(level)
+    }
+}
+
+fn normalize_tag(tag: &str) -> &str {
+    if tag.eq_ignore_ascii_case("stream") {
+        "snapcast_client::stream"
+    } else if tag.eq_ignore_ascii_case("controller") {
+        "snapcast_client::controller"
+    } else if tag.eq_ignore_ascii_case("connection") {
+        "snapcast_client::connection"
+    } else if tag.eq_ignore_ascii_case("timeprovider") || tag.eq_ignore_ascii_case("time_provider")
+    {
+        "snapcast_client::time_provider"
+    } else if tag.eq_ignore_ascii_case("player")
+        || tag.eq_ignore_ascii_case("coreaudioplayer")
+        || tag.eq_ignore_ascii_case("alsaplayer")
+        || tag.eq_ignore_ascii_case("pulseplayer")
+    {
+        "snapclient_rs::player"
+    } else if tag.eq_ignore_ascii_case("flac") || tag.eq_ignore_ascii_case("flacdecoder") {
+        "snapcast_client::decoder::flac"
+    } else if tag.eq_ignore_ascii_case("opus") || tag.eq_ignore_ascii_case("opusdecoder") {
+        "snapcast_client::decoder::opus"
+    } else if tag.eq_ignore_ascii_case("ogg") || tag.eq_ignore_ascii_case("oggdecoder") {
+        "snapcast_client::decoder::vorbis"
+    } else if tag.eq_ignore_ascii_case("stats") || tag.eq_ignore_ascii_case("latency") {
+        "snapcast_client::stream"
+    } else {
+        tag
+    }
 }
 
 /// Initialize logging from CLI options.
@@ -94,9 +118,9 @@ pub(crate) fn init(sink: &str, filter: &str) -> Result<()> {
                 .init();
         }
         s if s.starts_with("file:") => {
-            let path = &s[5..];
+            let path = s[5..].trim();
             anyhow::ensure!(
-                !path.trim().is_empty(),
+                !path.is_empty(),
                 "invalid log sink: file:<path> requires a non-empty path"
             );
             let file = std::fs::OpenOptions::new()
@@ -173,6 +197,30 @@ mod tests {
     }
 
     #[test]
+    fn convert_unknown_tag_preserves_tag_casing() {
+        let result = convert_filter("My_Mod:INFO").unwrap();
+        assert_eq!(result, "My_Mod=info");
+    }
+
+    #[test]
+    fn convert_explicit_module_path_preserves_exact_target_name() {
+        let result = convert_filter("Snapcast_Client::Stream:DEBUG").unwrap();
+        assert_eq!(result, "Snapcast_Client::Stream=debug");
+    }
+
+    #[test]
+    fn convert_single_level_shorthand_applies_to_all_targets() {
+        assert_eq!(convert_filter("info").unwrap(), "info");
+        assert_eq!(convert_filter("WARNING").unwrap(), "warn");
+    }
+
+    #[test]
+    fn convert_filter_rejects_empty_log_tag() {
+        let err = convert_filter(":info").unwrap_err().to_string();
+        assert!(err.contains("invalid empty log tag"));
+    }
+
+    #[test]
     fn logging_probe() -> Result<()> {
         if let Ok(sink) = std::env::var("SNAPCLIENT_TEST_LOG_SINK") {
             init(&sink, &std::env::var("SNAPCLIENT_TEST_LOG_FILTER")?)?;
@@ -214,6 +262,7 @@ mod tests {
         for (filter, rust_log, diagnostic) in [
             ("*:bogus", None, "invalid log level for tag '*'"),
             ("Stream:bogus", None, "invalid log level for tag 'Stream'"),
+            (":info", None, "invalid empty log tag"),
             ("*:info", Some("stream=bogus"), "invalid RUST_LOG filter"),
         ] {
             let output = run_probe("stdout", filter, rust_log);
@@ -273,5 +322,29 @@ mod tests {
         let contents = contents.unwrap();
         assert_eq!(contents.matches("probe-info-event").count(), 2);
         assert!(!contents.contains('\x1b'));
+    }
+
+    #[test]
+    fn file_sink_trims_path_whitespace() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "snapclient-log-trim-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("client.log");
+        let sink = format!("file: {} ", path.display());
+        let output = run_probe(&sink, "*:info", None);
+        let contents = std::fs::read_to_string(&path);
+        let remove_file = std::fs::remove_file(&path);
+        let remove_dir = std::fs::remove_dir(&dir);
+        assert!(output.status.success(), "{output:?}");
+        remove_file.unwrap();
+        remove_dir.unwrap();
+        let contents = contents.unwrap();
+        assert!(contents.contains("probe-info-event"), "{contents}");
     }
 }

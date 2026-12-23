@@ -43,15 +43,17 @@ impl DoubleBuffer {
         if self.buf.is_empty() {
             return 0;
         }
-        let mut sorted: Vec<i64> = self.buf.iter().copied().collect();
-        sorted.sort_unstable();
+        let mut values: Vec<i64> = self.buf.iter().copied().collect();
 
-        if mean_count <= 1 || sorted.len() < mean_count {
-            sorted[sorted.len() / 2]
+        if mean_count <= 1 || values.len() < mean_count {
+            let middle = values.len() / 2;
+            let (_, median, _) = values.select_nth_unstable(middle);
+            *median
         } else {
-            let low = (sorted.len() - mean_count).div_ceil(2);
+            values.sort_unstable();
+            let low = (values.len() - mean_count).div_ceil(2);
             let high = low + mean_count;
-            let sum: i128 = sorted[low..high].iter().map(|&v| v as i128).sum();
+            let sum: i128 = values[low..high].iter().map(|&v| v as i128).sum();
             let avg = sum / mean_count as i128;
             i64::try_from(avg).expect("average of i64 values must fit in i64")
         }
@@ -169,6 +171,18 @@ mod tests {
             db.add(v);
         }
         assert_eq!(db.median(0), 5);
+    }
+
+    #[test]
+    fn median_fallback_on_even_count_uses_upper_middle_value() {
+        let mut db = DoubleBuffer::new(10);
+        for v in [40, 10, 30, 20] {
+            db.add(v);
+        }
+        // sorted: [10, 20, 30, 40] -> upper middle is 30
+        assert_eq!(db.median(0), 30);
+        assert_eq!(db.median(1), 30);
+        assert_eq!(db.median(5), 30);
     }
 
     #[test]

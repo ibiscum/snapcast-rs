@@ -28,7 +28,9 @@
 
 use snapcast_client::ClientEvent;
 use snapcast_server::{AudioData, AudioFrame, ServerCommand, ServerEvent};
-use snapcast_tests::{TestClient, connect_client, connect_client_with_id, expect_event, start_server};
+use snapcast_tests::{
+    TestClient, connect_client, connect_client_with_id, expect_event, start_server,
+};
 use tokio::sync::mpsc;
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -288,6 +290,10 @@ fn tone_frame_matches_10ms_stereo_contract() {
         panic!("tone_frame must produce f32 audio");
     };
 
-    assert_eq!(samples.len(), 960, "10ms @ 48kHz stereo should be 960 samples");
+    assert_eq!(
+        samples.len(),
+        960,
+        "10ms @ 48kHz stereo should be 960 samples"
+    );
     assert!(samples.iter().all(|s| (-1.0..1.0).contains(s)));
 }

@@ -52,6 +52,14 @@ pub enum ProtoError {
         /// Total payload length presented to the decoder.
         total: usize,
     },
+    /// Header-declared payload size did not match the provided payload bytes.
+    #[error("payload size mismatch: header declared {declared} bytes, got {actual}")]
+    PayloadSizeMismatch {
+        /// Payload size declared in the base header.
+        declared: u32,
+        /// Actual payload byte length provided to the decoder.
+        actual: usize,
+    },
 }
 
 /// Base message header (26 bytes).
@@ -95,6 +103,16 @@ impl BaseMessage {
             received,
             size,
         })
+    }
+
+    /// Deserialize a base message header from a byte slice.
+    ///
+    /// Reads the first [`Self::HEADER_SIZE`] bytes and ignores any trailing
+    /// bytes in `bytes` (for example payload bytes that follow the header in a
+    /// contiguous frame buffer).
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, ProtoError> {
+        let mut cursor = io::Cursor::new(bytes);
+        Self::read_from(&mut cursor)
     }
 
     /// Serialize a base message header to a writer.
@@ -262,6 +280,22 @@ mod tests {
         assert_eq!(next[0], 0xAA);
     }
 
+    #[test]
+    fn from_slice_accepts_trailing_payload_bytes() {
+        let mut with_payload = Vec::from(HELLO_HEADER_BYTES);
+        with_payload.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+        let msg = BaseMessage::from_slice(&with_payload).unwrap();
+        assert_eq!(msg, hello_header());
+    }
+
+    #[test]
+    fn from_slice_rejects_short_headers_with_io_error() {
+        for n in 0..BaseMessage::HEADER_SIZE {
+            let err = BaseMessage::from_slice(&HELLO_HEADER_BYTES[..n]).unwrap_err();
+            assert!(matches!(err, ProtoError::Io(_)), "n={n}, err={err:?}");
+        }
+    }
+
     struct FailingWriter;
 
     impl Write for FailingWriter {
@@ -337,5 +371,14 @@ mod tests {
         let mut cursor = io::Cursor::new(&bytes);
         let decoded = BaseMessage::read_from(&mut cursor).unwrap();
         assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn read_from_keeps_payload_size_verbatim_for_upper_layer_validation() {
+        let mut bytes = HELLO_HEADER_BYTES;
+        bytes[22..26].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut cursor = io::Cursor::new(&bytes);
+        let msg = BaseMessage::read_from(&mut cursor).unwrap();
+        assert_eq!(msg.size, u32::MAX);
     }
 }

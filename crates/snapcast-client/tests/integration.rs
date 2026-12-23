@@ -4,7 +4,9 @@
 //! Run with: cargo test --test integration -- --ignored
 
 use std::process::{Child, Command};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::time::Duration;
+use std::{net::TcpStream, path::PathBuf};
 
 use snapcast_client::connection::TcpConnection;
 use snapcast_proto::MessageType;
@@ -13,36 +15,63 @@ use snapcast_proto::message::hello::Hello;
 use snapcast_proto::message::time::Time;
 
 const SNAPSERVER_PORT: u16 = 11704;
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+const RECV_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct SnapserverGuard {
     child: Child,
+    fifo_path: PathBuf,
+    config_path: PathBuf,
 }
 
 impl SnapserverGuard {
     fn start() -> Option<Self> {
+        let unique = format!(
+            "{}_{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_nanos()
+        );
+        let fifo_path = std::env::temp_dir().join(format!("snapcast_rs_test_fifo_{unique}"));
+        let config_path = std::env::temp_dir().join(format!("snapcast_rs_test_conf_{unique}.conf"));
+        let fifo_path_str = fifo_path.to_str()?;
+        let config_path_str = config_path.to_str()?;
         let config = format!(
             "[stream]\n\
              port = {SNAPSERVER_PORT}\n\
-             source = pipe:///tmp/snapcast_rs_test_fifo?name=test\n\
+             source = pipe://{fifo_path_str}?name=test\n\
              [http]\n\
              enabled = false\n\
              [logging]\n\
              sink = null\n"
         );
-        std::fs::write("/tmp/snapcast_rs_test.conf", config).ok()?;
-        let _ = std::process::Command::new("mkfifo")
-            .arg("/tmp/snapcast_rs_test_fifo")
-            .output();
+        std::fs::write(&config_path, config).ok()?;
+        let mkfifo_status = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .ok()?;
+        if !mkfifo_status.success() {
+            return None;
+        }
 
         let child = Command::new("snapserver")
-            .args(["-c", "/tmp/snapcast_rs_test.conf"])
+            .args(["-c", config_path_str])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .ok()?;
 
-        std::thread::sleep(Duration::from_secs(2));
-        Some(Self { child })
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        while Instant::now() < deadline {
+            if TcpStream::connect(("127.0.0.1", SNAPSERVER_PORT)).is_ok() {
+                return Some(Self {
+                    child,
+                    fifo_path,
+                    config_path,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        None
     }
 }
 
@@ -50,8 +79,8 @@ impl Drop for SnapserverGuard {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_file("/tmp/snapcast_rs_test_fifo");
-        let _ = std::fs::remove_file("/tmp/snapcast_rs_test.conf");
+        let _ = std::fs::remove_file(&self.fifo_path);
+        let _ = std::fs::remove_file(&self.config_path);
     }
 }
 
@@ -70,26 +99,31 @@ fn make_hello(id_suffix: &str) -> Hello {
     }
 }
 
-#[tokio::test]
-#[ignore]
-async fn hello_handshake() {
-    let _server = SnapserverGuard::start().expect("snapserver not found");
+async fn recv_with_timeout(conn: &mut TcpConnection) -> snapcast_proto::message::factory::TypedMessage {
+    tokio::time::timeout(RECV_TIMEOUT, conn.recv())
+        .await
+        .expect("timeout")
+        .expect("recv failed")
+}
 
+async fn start_server_and_connect(id_suffix: &str) -> (SnapserverGuard, TcpConnection) {
+    let server = SnapserverGuard::start().expect("snapserver not found");
     let mut conn = TcpConnection::new("127.0.0.1", SNAPSERVER_PORT);
     conn.connect().await.expect("connect failed");
-
-    // Send Hello and read response directly (no concurrent recv loop needed)
     conn.send(
         MessageType::Hello,
-        &MessagePayload::Hello(make_hello("hello")),
+        &MessagePayload::Hello(make_hello(id_suffix)),
     )
     .await
     .expect("send failed");
+    (server, conn)
+}
 
-    let response = tokio::time::timeout(Duration::from_secs(5), conn.recv())
-        .await
-        .expect("timeout")
-        .expect("recv failed");
+#[tokio::test]
+#[ignore]
+async fn hello_handshake() {
+    let (_server, mut conn) = start_server_and_connect("hello").await;
+    let response = recv_with_timeout(&mut conn).await;
 
     match response.payload {
         MessagePayload::ServerSettings(ss) => {
@@ -108,22 +142,8 @@ async fn hello_handshake() {
 #[tokio::test]
 #[ignore]
 async fn time_sync() {
-    let _server = SnapserverGuard::start().expect("snapserver not found");
-
-    let mut conn = TcpConnection::new("127.0.0.1", SNAPSERVER_PORT);
-    conn.connect().await.expect("connect failed");
-
-    // Hello first
-    conn.send(
-        MessageType::Hello,
-        &MessagePayload::Hello(make_hello("time")),
-    )
-    .await
-    .unwrap();
-    let _ = tokio::time::timeout(Duration::from_secs(5), conn.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let (_server, mut conn) = start_server_and_connect("time").await;
+    let _ = recv_with_timeout(&mut conn).await;
 
     // Time sync
     conn.send(MessageType::Time, &MessagePayload::Time(Time::new()))
@@ -131,10 +151,7 @@ async fn time_sync() {
         .unwrap();
 
     for _ in 0..10 {
-        let response = tokio::time::timeout(Duration::from_secs(5), conn.recv())
-            .await
-            .expect("timeout")
-            .expect("recv failed");
+        let response = recv_with_timeout(&mut conn).await;
 
         if let MessagePayload::Time(t) = response.payload {
             let latency_usec = t.latency.sec as i64 * 1_000_000 + t.latency.usec as i64;
@@ -149,25 +166,12 @@ async fn time_sync() {
 #[tokio::test]
 #[ignore]
 async fn receives_codec_header() {
-    let _server = SnapserverGuard::start().expect("snapserver not found");
-
-    let mut conn = TcpConnection::new("127.0.0.1", SNAPSERVER_PORT);
-    conn.connect().await.expect("connect failed");
-
-    conn.send(
-        MessageType::Hello,
-        &MessagePayload::Hello(make_hello("codec")),
-    )
-    .await
-    .unwrap();
+    let (_server, mut conn) = start_server_and_connect("codec").await;
 
     // Read ServerSettings, then CodecHeader
     let mut got_codec = false;
     for _ in 0..5 {
-        let msg = tokio::time::timeout(Duration::from_secs(5), conn.recv())
-            .await
-            .expect("timeout")
-            .expect("recv failed");
+        let msg = recv_with_timeout(&mut conn).await;
 
         match msg.payload {
             MessagePayload::CodecHeader(ch) => {

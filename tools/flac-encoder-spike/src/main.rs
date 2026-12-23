@@ -2,7 +2,7 @@
 //!
 //! See `docs/flac-encoder-evaluation.md` for the full write-up. In short:
 //! does a chunk-by-chunk "header once, frames per chunk" encode via flacenc /
-//! oxideav-flac actually round-trip correctly, matching how snapcast-rs's
+//! oxideav-flac / rusty_flac actually round-trip correctly, matching how snapcast-rs's
 //! production server feeds FLAC (1152-frame blocks, live stream, placeholder
 //! STREAMINFO stats)? This is a standalone evaluation tool, not part of the
 //! snapcast-rs workspace or build — see the `[workspace]` marker in
@@ -22,9 +22,10 @@ const PARTIAL_FRAMES: usize = ALIGNED_FRAMES + 240;
 
 type EncodeResult = Result<Encoded, Box<dyn std::error::Error>>;
 type Encoder = fn(&[i32]) -> EncodeResult;
-const CANDIDATES: [(&str, Encoder); 2] = [
+const CANDIDATES: [(&str, Encoder); 3] = [
     ("flacenc", via_flacenc::encode),
     ("oxideav-flac", via_oxideav::encode),
+    ("rusty_flac", via_rusty_flac::encode),
 ];
 
 #[derive(Default)]
@@ -155,6 +156,43 @@ mod via_oxideav {
         // Drain any final partial frame.
         encoder.flush()?;
         out.packets_on_flush = drain_packets(&mut out.bytes, || encoder.receive_packet())?;
+        Ok(out)
+    }
+}
+
+// ---------------------------------------------------------------------
+// Candidate C: rusty_flac — header via placeholder STREAMINFO and frames via
+// take_frames()/finish_frames() in a chunked streaming flow.
+// ---------------------------------------------------------------------
+mod via_rusty_flac {
+    use super::*;
+    use rusty_flac::Encoder;
+
+    pub fn encode(pcm: &[i32]) -> EncodeResult {
+        let mut encoder = Encoder::new(SAMPLE_RATE, CHANNELS as u32, BITS as u32)?;
+        encoder.set_compression_level(5);
+        encoder.set_block_size(BLOCK_FRAMES as u32)?;
+
+        // Header read before any frame encoding, matching live-stream behavior.
+        let mut out = Encoded::default();
+        out.bytes = encoder.stream_info_placeholder().stream_header();
+
+        for chunk in pcm.chunks(BLOCK_FRAMES * CHANNELS) {
+            encoder.push_interleaved(chunk)?;
+            let frames = encoder.take_frames();
+            out.feeds_without_packets += usize::from(frames.is_empty());
+            out.packets_before_flush += frames.len();
+            for frame in frames {
+                out.bytes.extend_from_slice(&frame.data);
+            }
+        }
+
+        let (frames, _final_info) = encoder.finish_frames();
+        out.packets_on_flush = frames.len();
+        for frame in frames {
+            out.bytes.extend_from_slice(&frame.data);
+        }
+
         Ok(out)
     }
 }
@@ -409,22 +447,34 @@ mod tests {
     }
 
     #[test]
-    fn both_encoders_round_trip_aligned_and_partial_input() {
+    fn all_encoders_round_trip_aligned_and_partial_input() {
         for &(label, encode) in &CANDIDATES {
             for frames in [4 * BLOCK_FRAMES, 4 * BLOCK_FRAMES + 240] {
                 let pcm = generate_pcm(frames);
                 let encoded = encode(&pcm).unwrap();
-                if label == "oxideav-flac" {
-                    assert_eq!(encoded.packets_before_flush, 1);
-                    assert_eq!(encoded.packets_on_flush, 1);
-                    assert_eq!(
-                        encoded.feeds_without_packets,
-                        frames.div_ceil(BLOCK_FRAMES) - 1
-                    );
-                } else {
-                    assert_eq!(encoded.packets_before_flush, frames.div_ceil(BLOCK_FRAMES));
-                    assert_eq!(encoded.packets_on_flush, 0);
-                    assert_eq!(encoded.feeds_without_packets, 0);
+                match label {
+                    "oxideav-flac" => {
+                        assert_eq!(encoded.packets_before_flush, 1);
+                        assert_eq!(encoded.packets_on_flush, 1);
+                        assert_eq!(
+                            encoded.feeds_without_packets,
+                            frames.div_ceil(BLOCK_FRAMES) - 1
+                        );
+                    }
+                    "flacenc" | "rusty_flac" => {
+                        if label == "flacenc" {
+                            assert_eq!(encoded.packets_before_flush, frames.div_ceil(BLOCK_FRAMES));
+                            assert_eq!(encoded.packets_on_flush, 0);
+                            assert_eq!(encoded.feeds_without_packets, 0);
+                        } else {
+                            let full_blocks = frames / BLOCK_FRAMES;
+                            let has_tail = frames % BLOCK_FRAMES != 0;
+                            assert_eq!(encoded.packets_before_flush, full_blocks);
+                            assert_eq!(encoded.packets_on_flush, usize::from(has_tail));
+                            assert_eq!(encoded.feeds_without_packets, usize::from(has_tail));
+                        }
+                    }
+                    other => panic!("unexpected encoder label: {other}"),
                 }
                 let decoded = decode_with_symphonia(encoded.bytes).unwrap();
                 verify_pcm(&decoded, &pcm_as_i16(&pcm))

@@ -41,11 +41,16 @@ impl StreamUri {
         // Parse query parameters
         let mut query = HashMap::new();
         for pair in query_str.split('&') {
-            if let Some((k, v)) = pair.split_once('=') {
-                // URL-decode %XX sequences
-                let v = url_decode(v)?;
-                query.insert(k.to_string(), v);
+            if pair.is_empty() {
+                continue;
             }
+            let (raw_k, raw_v) = pair
+                .split_once('=')
+                .with_context(|| format!("invalid query parameter '{pair}': expected key=value"))?;
+            let k = url_decode(raw_k)?;
+            ensure!(!k.is_empty(), "invalid query parameter '{pair}': empty key");
+            let v = url_decode(raw_v)?;
+            query.insert(k.to_string(), v);
         }
 
         // Parse host:port for tcp scheme
@@ -123,7 +128,7 @@ fn parse_port(port_str: &str) -> Result<u16> {
 }
 
 fn url_decode(s: &str) -> Result<String> {
-    let mut result = String::with_capacity(s.len());
+    let mut result = Vec::with_capacity(s.len());
     let mut chars = s.bytes();
     while let Some(b) = chars.next() {
         if b == b'%' {
@@ -140,12 +145,12 @@ fn url_decode(s: &str) -> Result<String> {
                 lo as char
             );
             let val = hex_val(hi) * 16 + hex_val(lo);
-            result.push(val as char);
+            result.push(val);
         } else {
-            result.push(b as char);
+            result.push(b);
         }
     }
-    Ok(result)
+    String::from_utf8(result).context("invalid UTF-8 in percent-decoded value")
 }
 
 fn hex_val(b: u8) -> u8 {
@@ -242,5 +247,30 @@ mod tests {
     fn duplicate_query_key_last_wins() {
         let u = StreamUri::parse("pipe:///tmp/snapfifo?name=First&name=Second").unwrap();
         assert_eq!(u.param("name"), Some("Second"));
+    }
+
+    #[test]
+    fn parse_rejects_malformed_query_parameters() {
+        let err = StreamUri::parse("pipe:///tmp/snapfifo?name").unwrap_err();
+        assert!(err.to_string().contains("expected key=value"));
+    }
+
+    #[test]
+    fn parse_decodes_utf8_percent_sequences() {
+        let u = StreamUri::parse("file:///tmp/%C3%A4udio.wav?name=K%C3%BCche").unwrap();
+        assert_eq!(u.path, "/tmp/äudio.wav");
+        assert_eq!(u.param("name"), Some("Küche"));
+    }
+
+    #[test]
+    fn parse_rejects_empty_query_key() {
+        let err = StreamUri::parse("pipe:///tmp/snapfifo?=value").unwrap_err();
+        assert!(err.to_string().contains("empty key"));
+    }
+
+    #[test]
+    fn parse_decodes_percent_encoded_query_keys() {
+        let u = StreamUri::parse("pipe:///tmp/snapfifo?na%6De=Radio").unwrap();
+        assert_eq!(u.param("name"), Some("Radio"));
     }
 }

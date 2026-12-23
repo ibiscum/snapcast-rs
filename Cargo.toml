@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/snapcast-proto", "crates/snapcast-client", "crates/snapcast-server", "crates/snapclient-rs", "crates/snapserver-rs", "crates/snapcast-tests"]
 
 [workspace.package]
-version = "0.18.0"
+version = "0.18.0-ibiscum.2"
 edition = "2024"
 rust-version = "1.100.1"
 license = "GPL-3.0-only"
@@ -12,13 +12,13 @@ authors = ["Fabian Schmieder"]
 
 [workspace.dependencies]
 # Internal
-snapcast-proto = { path = "crates/snapcast-proto", version = "0.18.0" }
-snapcast-client = { path = "crates/snapcast-client", version = "0.18.0", default-features = false }
-snapcast-server = { path = "crates/snapcast-server", version = "0.18.0" }
+snapcast-proto = { path = "crates/snapcast-proto", version = "0.18.0-ibiscum.2" }
+snapcast-client = { path = "crates/snapcast-client", version = "0.18.0-ibiscum.2", default-features = false }
+snapcast-server = { path = "crates/snapcast-server", version = "0.18.0-ibiscum.2" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
-socket2 = { version = "0.6.5", features = ["all"] }
+socket2 = { version = "0.6.7", features = ["all"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -63,13 +63,13 @@ audiopus = "0.2"
 
 # Audio resampling
 audioadapter-buffers = "5.2"
-rubato = "5.1"
+rubato = "5.1.1"
 
 # Audio backends
 alsa = "0.11"
 
 # mDNS
-mdns-sd = "0.22"
+mdns-sd = "0.23.1"
 
 [profile.release]
 lto = true

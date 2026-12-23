@@ -68,7 +68,8 @@ impl ChunkDecryptor {
 
     /// Decrypt a chunk. Input: `[nonce][ciphertext + tag]`.
     pub fn decrypt(&self, data: &[u8]) -> Result<Vec<u8>, chacha20poly1305::Error> {
-        let (nonce_bytes, ciphertext) = split_encrypted_chunk(data).ok_or(chacha20poly1305::Error)?;
+        let (nonce_bytes, ciphertext) =
+            split_encrypted_chunk(data).ok_or(chacha20poly1305::Error)?;
         let nonce = Nonce::from(nonce_bytes);
         self.cipher.decrypt(&nonce, ciphertext)
     }
@@ -78,11 +79,17 @@ impl ChunkDecryptor {
 mod tests {
     use super::*;
 
+    fn random_salt() -> [u8; 16] {
+        let mut salt = [0u8; 16];
+        getrandom::fill(&mut salt).expect("OS RNG unavailable");
+        salt
+    }
+
     #[test]
     fn encrypt_decrypt_roundtrip() {
-        let salt = b"test-session-salt";
-        let mut enc = ChunkEncryptor::new("my-secret", salt);
-        let dec = ChunkDecryptor::new("my-secret", salt);
+        let salt = random_salt();
+        let mut enc = ChunkEncryptor::new("my-secret", &salt);
+        let dec = ChunkDecryptor::new("my-secret", &salt);
 
         let plaintext = b"hello audio data";
         let encrypted = enc.encrypt(plaintext).unwrap();
@@ -99,9 +106,9 @@ mod tests {
 
     #[test]
     fn wrong_key_fails() {
-        let salt = b"test-salt";
-        let mut enc = ChunkEncryptor::new("correct-key", salt);
-        let dec = ChunkDecryptor::new("wrong-key", salt);
+        let salt = random_salt();
+        let mut enc = ChunkEncryptor::new("correct-key", &salt);
+        let dec = ChunkDecryptor::new("wrong-key", &salt);
 
         let encrypted = enc.encrypt(b"secret audio").unwrap();
         assert!(dec.decrypt(&encrypted).is_err());
@@ -109,8 +116,8 @@ mod tests {
 
     #[test]
     fn nonce_increments() {
-        let salt = b"nonce-test";
-        let mut enc = ChunkEncryptor::new("key", salt);
+        let salt = random_salt();
+        let mut enc = ChunkEncryptor::new("key", &salt);
 
         let a = enc.encrypt(b"chunk1").unwrap();
         let b = enc.encrypt(b"chunk2").unwrap();
@@ -121,17 +128,17 @@ mod tests {
 
     #[test]
     fn short_ciphertext_is_rejected() {
-        let salt = b"short-test";
-        let dec = ChunkDecryptor::new("key", salt);
+        let salt = random_salt();
+        let dec = ChunkDecryptor::new("key", &salt);
         let short = vec![0u8; CRYPTO_NONCE_LEN + CRYPTO_TAG_LEN - 1];
         assert!(dec.decrypt(&short).is_err());
     }
 
     #[test]
     fn tampered_ciphertext_fails_authentication() {
-        let salt = b"tamper-test";
-        let mut enc = ChunkEncryptor::new("key", salt);
-        let dec = ChunkDecryptor::new("key", salt);
+        let salt = random_salt();
+        let mut enc = ChunkEncryptor::new("key", &salt);
+        let dec = ChunkDecryptor::new("key", &salt);
         let mut encrypted = enc.encrypt(b"audio-frame").unwrap();
         // Flip one ciphertext byte (after nonce).
         encrypted[CRYPTO_NONCE_LEN] ^= 0x01;
@@ -140,8 +147,8 @@ mod tests {
 
     #[test]
     fn nonce_layout_uses_le_counter_and_zero_suffix() {
-        let salt = b"nonce-layout";
-        let mut enc = ChunkEncryptor::new("key", salt);
+        let salt = random_salt();
+        let mut enc = ChunkEncryptor::new("key", &salt);
         let first = enc.encrypt(b"a").unwrap();
         let second = enc.encrypt(b"b").unwrap();
 
@@ -159,9 +166,9 @@ mod tests {
 
     #[test]
     fn empty_plaintext_roundtrip() {
-        let salt = b"empty-roundtrip";
-        let mut enc = ChunkEncryptor::new("key", salt);
-        let dec = ChunkDecryptor::new("key", salt);
+        let salt = random_salt();
+        let mut enc = ChunkEncryptor::new("key", &salt);
+        let dec = ChunkDecryptor::new("key", &salt);
 
         let encrypted = enc.encrypt(&[]).unwrap();
         assert_eq!(encrypted.len(), CRYPTO_NONCE_LEN + CRYPTO_TAG_LEN);
@@ -171,8 +178,8 @@ mod tests {
 
     #[test]
     fn counter_wraps_without_panicking_and_restarts_nonce_sequence() {
-        let salt = b"counter-wrap";
-        let mut enc = ChunkEncryptor::new("key", salt);
+        let salt = random_salt();
+        let mut enc = ChunkEncryptor::new("key", &salt);
         enc.counter = u64::MAX;
 
         let last = enc.encrypt(b"last-before-wrap").unwrap();

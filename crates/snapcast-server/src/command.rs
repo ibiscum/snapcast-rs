@@ -550,7 +550,11 @@ mod tests {
             assert_eq!(st.properties.get("title"), Some(&serde_json::json!("Song")));
         }
         let events = drain(&mut rx);
-        assert!(events.iter().any(|e| matches!(e, ServerEvent::StateChanged(_))));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ServerEvent::StateChanged(_)))
+        );
         assert!(
             events
                 .iter()
@@ -583,7 +587,11 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, ServerEvent::StreamMetaChanged { stream_id, .. } if stream_id == "missing-stream"))
         );
-        assert!(!events.iter().any(|e| matches!(e, ServerEvent::StateChanged(_))));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ServerEvent::StateChanged(_)))
+        );
     }
 
     #[tokio::test]

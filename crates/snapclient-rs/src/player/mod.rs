@@ -104,11 +104,27 @@ fn run_backend(
     stop: watch::Receiver<()>,
 ) -> anyhow::Result<()> {
     match player_name {
-        "" | "cpal" => run_cpal(stream, time_provider, format, encoding, volume, soundcard, stop),
+        "" | "cpal" => run_cpal(
+            stream,
+            time_provider,
+            format,
+            encoding,
+            volume,
+            soundcard,
+            stop,
+        ),
         "alsa" => {
             #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
             {
-                run_alsa(stream, time_provider, format, encoding, volume, soundcard, stop)
+                run_alsa(
+                    stream,
+                    time_provider,
+                    format,
+                    encoding,
+                    volume,
+                    soundcard,
+                    stop,
+                )
             }
             #[cfg(not(all(target_os = "linux", feature = "alsa-backend")))]
             {
@@ -242,10 +258,22 @@ fn run_cpal(
             "Resampling audio"
         );
         let device_format = snapcast_proto::SampleFormat::new(device_rate, 32, config.channels);
+        #[cfg(feature = "adaptive-resampling")]
+        {
+            let output_frames = (device_rate / 50).max(2) as usize;
+            AdaptivePlaybackResampler::new(format, device_format, encoding, output_frames)?
+        }
+        #[cfg(not(feature = "adaptive-resampling"))]
+        {
         PlaybackResampler::new(format, device_format, encoding)?
+        }
     } else {
         None
     };
+    #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+    let mut drift_controller = resampler
+        .as_ref()
+        .map(|_| RatioPiController::new((device_rate / 50).max(2) as f64, 5));
 
     let stream_cb = Arc::clone(&stream);
     let tp_cb = Arc::clone(&time_provider);
@@ -333,6 +361,19 @@ fn run_cpal(
 
             // Apply software volume
             apply_software_volume(data, volume.gain());
+
+            #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+            if let (Some(ref mut r), Some(ref mut ctl)) =
+                (resampler.as_mut(), drift_controller.as_mut())
+            {
+                let measured_delay_frames =
+                    ((buffer_dac_usec.max(0) as f64) * f64::from(device_rate)) / 1_000_000.0;
+                if let Some(ratio) = ctl.update(measured_delay_frames) {
+                    if let Err(error) = r.set_ratio_relative(ratio, true) {
+                        tracing::warn!(ratio, error = %error, "Failed to apply adaptive ratio");
+                    }
+                }
+            }
         },
         |err| tracing::error!(error = %err, "Audio stream error"),
         None,
@@ -363,7 +404,7 @@ fn run_alsa(
     soundcard: &str,
     stop: watch::Receiver<()>,
 ) -> anyhow::Result<()> {
-    use alsa::pcm::{Access, Format, HwParams, PCM};
+    use alsa::pcm::{Access, HwParams, PCM};
     use alsa::{Direction, ValueOr};
 
     let device_name = match parse_soundcard_selector(soundcard)? {
@@ -379,15 +420,14 @@ fn run_alsa(
     let pcm = PCM::new(&device_name, Direction::Playback, false)?;
     let hwp = HwParams::any(&pcm)?;
     hwp.set_access(Access::RWInterleaved)?;
-    hwp.set_format(Format::float())?;
     hwp.set_channels(u32::from(format.channels()))?;
     hwp.set_rate(format.rate(), ValueOr::Nearest)?;
+    let output_format = negotiate_alsa_output_format(&hwp)?;
     let _ = hwp.set_period_time_near(20_000, ValueOr::Nearest);
     let _ = hwp.set_buffer_time_near(200_000, ValueOr::Nearest);
     pcm.hw_params(&hwp)?;
     pcm.prepare()?;
 
-    let io = pcm.io_f32()?;
     let device_rate = hwp.get_rate()?;
     let device_channels = usize::try_from(hwp.get_channels()?).unwrap_or(0);
     anyhow::ensure!(device_channels > 0, "ALSA reported zero output channels");
@@ -403,11 +443,23 @@ fn run_alsa(
             output_rate = device_rate,
             "Resampling audio"
         );
-        let device_format = snapcast_proto::SampleFormat::new(device_rate, 32, device_channels as u16);
-        PlaybackResampler::new(format, device_format, encoding)?
+        let device_format =
+            snapcast_proto::SampleFormat::new(device_rate, 32, device_channels as u16);
+        #[cfg(feature = "adaptive-resampling")]
+        {
+            AdaptivePlaybackResampler::new(format, device_format, encoding, period_frames)?
+        }
+        #[cfg(not(feature = "adaptive-resampling"))]
+        {
+            PlaybackResampler::new(format, device_format, encoding)?
+        }
     } else {
         None
     };
+    #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+    let mut drift_controller = resampler
+        .as_ref()
+        .map(|_| RatioPiController::new(period_frames as f64 * 2.0, 5));
 
     #[cfg(not(feature = "resampler"))]
     anyhow::ensure!(
@@ -418,6 +470,8 @@ fn run_alsa(
     );
 
     let mut output = vec![0.0f32; period_frames * device_channels];
+    let mut output_i32 = Vec::new();
+    let mut output_i16 = Vec::new();
     let mut pcm_buf: Vec<u8> = Vec::new();
 
     run_output(
@@ -428,13 +482,26 @@ fn run_alsa(
                 device = %device_name,
                 rate = device_rate,
                 channels = device_channels,
+                output_format = output_format.name(),
                 "Audio playback started"
             );
             #[cfg(target_os = "linux")]
             crate::notify_status(&format!("Playing {device_rate} Hz/{device_channels} ch"));
 
             while matches!(stop.has_changed(), Ok(false)) {
-                let buffer_dac_usec = (period_frames as i64 * 1_000_000) / i64::from(device_rate);
+                let device_delay_frames = pcm
+                    .delay()
+                    .map(|d| (d.max(0) as i64).max(period_frames as i64))
+                    .unwrap_or(period_frames as i64);
+                #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+                let resampler_delay_frames = resampler
+                    .as_ref()
+                    .map(|r| r.output_delay_frames() as i64)
+                    .unwrap_or(0);
+                #[cfg(not(all(feature = "resampler", feature = "adaptive-resampling")))]
+                let resampler_delay_frames = 0i64;
+                let total_delay_frames = device_delay_frames + resampler_delay_frames;
+                let buffer_dac_usec = (total_delay_frames * 1_000_000) / i64::from(device_rate);
                 let server_now = {
                     let tp = time_provider.lock().unwrap_or_else(|e| e.into_inner());
                     now_usec() + tp.diff_to_server_usec()
@@ -450,15 +517,18 @@ fn run_alsa(
                 if let Some(ref mut r) = resampler {
                     drop(s);
                     r.fill(&mut output, |pcm, frames, offset_usec| {
-                        pcm.fill(0);
                         let mut stream_guard = stream.lock().unwrap_or_else(|e| e.into_inner());
                         if stream_guard.format() == format && stream_guard.encoding() == encoding {
-                            stream_guard.get_player_chunk_or_silence(
+                            if !stream_guard.get_player_chunk_or_silence(
                                 server_now,
                                 buffer_dac_usec + offset_usec,
                                 pcm,
                                 frames,
-                            );
+                            ) {
+                                pcm.fill(0);
+                            }
+                        } else {
+                            pcm.fill(0);
                         }
                     })?;
                 } else {
@@ -474,7 +544,12 @@ fn run_alsa(
                             period_frames as u32,
                         );
                         drop(s);
-                        write_samples_to_output(&mut output, &pcm_buf, current_format, current_encoding);
+                        write_samples_to_output(
+                            &mut output,
+                            &pcm_buf,
+                            current_format,
+                            current_encoding,
+                        );
                     }
                 }
                 #[cfg(not(feature = "resampler"))]
@@ -491,22 +566,50 @@ fn run_alsa(
                             period_frames as u32,
                         );
                         drop(s);
-                        write_samples_to_output(&mut output, &pcm_buf, current_format, current_encoding);
+                        write_samples_to_output(
+                            &mut output,
+                            &pcm_buf,
+                            current_format,
+                            current_encoding,
+                        );
                     }
                 }
 
                 apply_software_volume(&mut output, volume.gain());
 
-                let mut offset = 0usize;
-                while offset < output.len() {
-                    match io.writei(&output[offset..]) {
-                        Ok(written_frames) => offset += written_frames * device_channels,
-                        Err(err) if matches!(err.errno(), libc::EPIPE | libc::ESTRPIPE) => {
-                            tracing::warn!(backend = "alsa", error = %err, "Audio stream xrun");
-                            pcm.prepare()?;
-                            break;
+                match output_format {
+                    AlsaPlaybackFormat::Float32 => {
+                        let io = pcm.io_f32()?;
+                        write_alsa_frames(&pcm, &io, &output, device_channels)?;
+                    }
+                    AlsaPlaybackFormat::S32Le => {
+                        output_i32.resize(output.len(), 0);
+                        convert_f32_to_i32_le(&output, &mut output_i32);
+                        let io = pcm.io_i32()?;
+                        write_alsa_frames(&pcm, &io, &output_i32, device_channels)?;
+                    }
+                    AlsaPlaybackFormat::S16Le => {
+                        output_i16.resize(output.len(), 0);
+                        convert_f32_to_i16_le(&output, &mut output_i16);
+                        let io = pcm.io_i16()?;
+                        write_alsa_frames(&pcm, &io, &output_i16, device_channels)?;
+                    }
+                }
+                #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+                if let (Some(ref mut r), Some(ref mut ctl)) =
+                    (resampler.as_mut(), drift_controller.as_mut())
+                {
+                    if let Ok(delay_frames) = pcm.delay() {
+                        if let Some(ratio) = ctl.update(delay_frames.max(0) as f64) {
+                            if let Err(error) = r.set_ratio_relative(ratio, true) {
+                                tracing::warn!(
+                                    backend = "alsa",
+                                    ratio,
+                                    error = %error,
+                                    "Failed to apply adaptive resample ratio"
+                                );
+                            }
                         }
-                        Err(err) => return Err(err.into()),
                     }
                 }
             }
@@ -518,6 +621,102 @@ fn run_alsa(
             s.format() == format && s.encoding() == encoding
         },
     )
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "alsa-backend")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlsaPlaybackFormat {
+    Float32,
+    S32Le,
+    S16Le,
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "alsa-backend")))]
+impl AlsaPlaybackFormat {
+    const ORDERED_FALLBACKS: [Self; 3] = [Self::Float32, Self::S32Le, Self::S16Le];
+
+    #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+    fn alsa_format(self) -> alsa::pcm::Format {
+        match self {
+            Self::Float32 => alsa::pcm::Format::float(),
+            Self::S32Le => alsa::pcm::Format::s32(),
+            Self::S16Le => alsa::pcm::Format::s16(),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Float32 => "FLOAT_LE",
+            Self::S32Le => "S32_LE",
+            Self::S16Le => "S16_LE",
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+fn negotiate_alsa_output_format(hwp: &alsa::pcm::HwParams<'_>) -> anyhow::Result<AlsaPlaybackFormat> {
+    for candidate in AlsaPlaybackFormat::ORDERED_FALLBACKS {
+        if hwp.test_format(candidate.alsa_format()).is_ok() {
+            hwp.set_format(candidate.alsa_format())?;
+            if candidate != AlsaPlaybackFormat::Float32 {
+                tracing::warn!(
+                    backend = "alsa",
+                    selected_format = candidate.name(),
+                    "ALSA device does not support FLOAT_LE; using integer output format"
+                );
+            }
+            return Ok(candidate);
+        }
+    }
+    anyhow::bail!("no compatible ALSA output format (requires one of FLOAT_LE, S32_LE, S16_LE)")
+}
+
+#[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+fn write_alsa_frames<T: Copy>(
+    pcm: &alsa::pcm::PCM,
+    io: &alsa::pcm::IO<'_, T>,
+    output: &[T],
+    device_channels: usize,
+) -> anyhow::Result<()> {
+    let mut offset = 0usize;
+    while offset < output.len() {
+        match io.writei(&output[offset..]) {
+            Ok(written_frames) => offset += written_frames * device_channels,
+            Err(err) if matches!(err.errno(), libc::EPIPE | libc::ESTRPIPE) => {
+                tracing::warn!(backend = "alsa", error = %err, "Audio stream xrun");
+                pcm.prepare()?;
+                break;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "alsa-backend")))]
+#[inline]
+fn convert_f32_to_i32_le(input: &[f32], output: &mut [i32]) {
+    for (src, dst) in input.iter().zip(output.iter_mut()) {
+        let clamped = src.clamp(-1.0, 1.0);
+        *dst = if clamped <= -1.0 {
+            i32::MIN
+        } else {
+            (clamped * i32::MAX as f32).round() as i32
+        };
+    }
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "alsa-backend")))]
+#[inline]
+fn convert_f32_to_i16_le(input: &[f32], output: &mut [i16]) {
+    for (src, dst) in input.iter().zip(output.iter_mut()) {
+        let clamped = src.clamp(-1.0, 1.0);
+        *dst = if clamped <= -1.0 {
+            i16::MIN
+        } else {
+            (clamped * i16::MAX as f32).round() as i16
+        };
+    }
 }
 
 fn run_output(
@@ -536,7 +735,7 @@ fn run_output(
     Ok(())
 }
 
-#[cfg(feature = "resampler")]
+#[cfg(all(feature = "resampler", not(feature = "adaptive-resampling")))]
 struct PlaybackResampler {
     inner: snapcast_client::resampler::Resampler,
     input: snapcast_proto::SampleFormat,
@@ -546,7 +745,7 @@ struct PlaybackResampler {
     pending_ticks: i64,
 }
 
-#[cfg(feature = "resampler")]
+#[cfg(all(feature = "resampler", not(feature = "adaptive-resampling")))]
 impl PlaybackResampler {
     fn new(
         input: snapcast_proto::SampleFormat,
@@ -615,6 +814,139 @@ impl PlaybackResampler {
     }
 }
 
+#[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+struct AdaptivePlaybackResampler {
+    inner: snapcast_client::resampler::AdaptiveResampler,
+    input: snapcast_proto::SampleFormat,
+    output_rate: u32,
+    block: Vec<u8>,
+    offset: usize,
+    // Input not yet represented in output, in units of 1 / (input_rate * output_rate) seconds.
+    pending_ticks: i64,
+}
+
+#[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+impl AdaptivePlaybackResampler {
+    fn new(
+        input: snapcast_proto::SampleFormat,
+        output: snapcast_proto::SampleFormat,
+        encoding: SampleEncoding,
+        output_frames: usize,
+    ) -> anyhow::Result<Option<Self>> {
+        Ok(
+            snapcast_client::resampler::AdaptiveResampler::new_if_needed(
+                input,
+                output,
+                encoding,
+                output_frames,
+            )?
+            .map(|inner| Self {
+                inner,
+                input,
+                output_rate: output.rate(),
+                block: Vec::new(),
+                offset: 0,
+                pending_ticks: 0,
+            }),
+        )
+    }
+
+    #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+    fn output_delay_frames(&self) -> usize {
+        self.inner.output_delay()
+    }
+
+    fn set_ratio_relative(&mut self, ratio: f64, ramp: bool) -> anyhow::Result<()> {
+        self.inner.set_ratio_relative(ratio, ramp)
+    }
+
+    fn fill(
+        &mut self,
+        output: &mut [f32],
+        mut read_input: impl FnMut(&mut [u8], u32, i64),
+    ) -> anyhow::Result<()> {
+        let channels = usize::from(self.input.channels());
+        let in_rate = i64::from(self.input.rate());
+        let out_rate = i64::from(self.output_rate);
+        let delay = self.inner.output_delay() as i64;
+        let mut written = 0;
+        while written < output.len() {
+            if self.offset == self.block.len() {
+                let output_ahead = (written / channels) as i64 + delay;
+                let offset_ticks = output_ahead * in_rate + self.pending_ticks;
+                let offset_usec = (i128::from(offset_ticks) * 1_000_000
+                    / (i128::from(in_rate) * i128::from(out_rate)))
+                    as i64;
+                let input_frames = self.inner.input_frames() as u32;
+                self.block
+                    .resize(input_frames as usize * usize::from(self.input.frame_size()), 0);
+                read_input(&mut self.block, input_frames, offset_usec);
+                self.inner.process(&mut self.block)?;
+                self.offset = 0;
+                let produced = (self.block.len() / (channels * 4)) as i64;
+                self.pending_ticks += i64::from(input_frames) * out_rate - produced * in_rate;
+            }
+
+            let available = (self.block.len() - self.offset) / 4;
+            let count = available.min(output.len() - written);
+            let end = self.offset + count * 4;
+            for (dst, src) in output[written..written + count]
+                .iter_mut()
+                .zip(self.block[self.offset..end].as_chunks::<4>().0)
+            {
+                *dst = f32::from_le_bytes(*src);
+            }
+            self.offset = end;
+            written += count;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+struct RatioPiController {
+    target_delay_frames: f64,
+    update_every: usize,
+    counter: usize,
+    integral: f64,
+}
+
+#[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+impl RatioPiController {
+    const KP: f64 = 2.5e-6;
+    const KI: f64 = 2.0e-7;
+    const MAX_RELATIVE_DELTA: f64 = 100.0 / 1_000_000.0;
+    const INTEGRAL_CLAMP: f64 = 20_000.0;
+    const DEADBAND_FRAMES: f64 = 2.0;
+
+    fn new(target_delay_frames: f64, update_every: usize) -> Self {
+        Self {
+            target_delay_frames,
+            update_every: update_every.max(1),
+            counter: 0,
+            integral: 0.0,
+        }
+    }
+
+    fn update(&mut self, measured_delay_frames: f64) -> Option<f64> {
+        self.counter += 1;
+        if self.counter < self.update_every {
+            return None;
+        }
+        self.counter = 0;
+
+        let mut error = self.target_delay_frames - measured_delay_frames;
+        if error.abs() <= Self::DEADBAND_FRAMES {
+            error = 0.0;
+        }
+        self.integral = (self.integral + error).clamp(-Self::INTEGRAL_CLAMP, Self::INTEGRAL_CLAMP);
+
+        let correction = (Self::KP * error + Self::KI * self.integral)
+            .clamp(-Self::MAX_RELATIVE_DELTA, Self::MAX_RELATIVE_DELTA);
+        Some(1.0 + correction)
+    }
+}
+
 #[inline]
 fn apply_software_volume(output: &mut [f32], gain: f32) {
     let gain = gain.clamp(0.0, 1.0);
@@ -634,8 +966,7 @@ fn write_samples_to_output(
 ) {
     #[inline]
     fn normalize_signed(sample: i32, positive_max: i32) -> f32 {
-        ((sample as f64) / (positive_max as f64))
-            .clamp(-1.0, 1.0) as f32
+        ((sample as f64) / (positive_max as f64)).clamp(-1.0, 1.0) as f32
     }
 
     output.fill(0.0);
@@ -675,7 +1006,7 @@ fn write_samples_to_output(
                     .enumerate()
                 {
                     output[i] = normalize_signed(
-                        i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                        pcm24_from_padded_le_bytes(*chunk),
                         snapcast_proto::PCM_24BIT_MAX as i32,
                     );
                 }
@@ -697,6 +1028,12 @@ fn write_samples_to_output(
             _ => output.fill(0.0),
         },
     }
+}
+
+#[inline]
+fn pcm24_from_padded_le_bytes(sample: [u8; 4]) -> i32 {
+    let packed = i32::from_le_bytes([sample[0], sample[1], sample[2], 0]);
+    (packed << 8) >> 8
 }
 
 #[cfg(test)]
@@ -858,6 +1195,40 @@ mod tests {
     }
 
     #[test]
+    fn prefers_s32_over_s16_when_float_is_unavailable() {
+        let selected = AlsaPlaybackFormat::ORDERED_FALLBACKS
+            .into_iter()
+            .find(|f| matches!(f, AlsaPlaybackFormat::S32Le | AlsaPlaybackFormat::S16Le))
+            .unwrap();
+        assert_eq!(selected, AlsaPlaybackFormat::S32Le);
+        assert_eq!(selected.name(), "S32_LE");
+    }
+
+    #[test]
+    fn f32_to_i32_and_i16_conversion_clamps_extrema() {
+        let input = [-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5];
+
+        let mut out_i32 = [0i32; 7];
+        convert_f32_to_i32_le(&input, &mut out_i32);
+        assert_eq!(
+            out_i32,
+            [
+                i32::MIN,
+                i32::MIN,
+                -1_073_741_824,
+                0,
+                1_073_741_824,
+                i32::MAX,
+                i32::MAX
+            ]
+        );
+
+        let mut out_i16 = [0i16; 7];
+        convert_f32_to_i16_le(&input, &mut out_i16);
+        assert_eq!(out_i16, [i16::MIN, i16::MIN, -16_384, 0, 16_384, i16::MAX, i16::MAX]);
+    }
+
+    #[test]
     fn write_float32_samples_to_output() {
         let fmt = snapcast_proto::SampleFormat::new(48_000, 32, 2);
         let input: Vec<u8> = [0.25f32, -0.5f32]
@@ -913,6 +1284,25 @@ mod tests {
     }
 
     #[test]
+    fn pcm24_conversion_ignores_noisy_padded_byte() {
+        let fmt24 = snapcast_proto::SampleFormat::new(48_000, 24, 2);
+        let clean: Vec<u8> = vec![
+            0x11, 0x22, 0x33, 0x00, // sample 1
+            0xAA, 0xBB, 0xCC, 0x00, // sample 2
+        ];
+        let noisy: Vec<u8> = vec![
+            0x11, 0x22, 0x33, 0x7F, // noisy pad
+            0xAA, 0xBB, 0xCC, 0x80, // noisy pad
+        ];
+
+        let mut out_clean = [0.0; 2];
+        let mut out_noisy = [0.0; 2];
+        write_samples_to_output(&mut out_clean, &clean, fmt24, SampleEncoding::PcmInt);
+        write_samples_to_output(&mut out_noisy, &noisy, fmt24, SampleEncoding::PcmInt);
+        assert_eq!(out_clean, out_noisy);
+    }
+
+    #[test]
     fn parse_soundcard_selector_supports_default_index_and_name() {
         assert_eq!(
             parse_soundcard_selector("default").unwrap(),
@@ -938,7 +1328,9 @@ mod tests {
 
     #[test]
     fn soundcard_index_out_of_range_error_shape() {
-        let err = select_device_by_index(["d0", "d1"], 4).unwrap_err().to_string();
+        let err = select_device_by_index(["d0", "d1"], 4)
+            .unwrap_err()
+            .to_string();
         assert_eq!(err, "no output device at index 4");
     }
 
@@ -954,7 +1346,9 @@ mod tests {
     #[test]
     fn unknown_backend_is_rejected() {
         let (_tx, stop) = watch::channel(());
-        let stream = Arc::new(Mutex::new(Stream::new(snapcast_proto::SampleFormat::default())));
+        let stream = Arc::new(Mutex::new(Stream::new(
+            snapcast_proto::SampleFormat::default(),
+        )));
         let tp = Arc::new(Mutex::new(TimeProvider::new()));
         let volume = VolumeState::new();
         let err = run_backend(
@@ -975,7 +1369,9 @@ mod tests {
     #[test]
     fn alsa_backend_requires_feature_and_linux() {
         let (_tx, stop) = watch::channel(());
-        let stream = Arc::new(Mutex::new(Stream::new(snapcast_proto::SampleFormat::default())));
+        let stream = Arc::new(Mutex::new(Stream::new(
+            snapcast_proto::SampleFormat::default(),
+        )));
         let tp = Arc::new(Mutex::new(TimeProvider::new()));
         let volume = VolumeState::new();
         let err = run_backend(
@@ -992,7 +1388,7 @@ mod tests {
         assert!(err.to_string().contains("ALSA backend is unavailable"));
     }
 
-    #[cfg(feature = "resampler")]
+    #[cfg(all(feature = "resampler", not(feature = "adaptive-resampling")))]
     #[test]
     fn playback_resampler_rejects_channel_mismatch_even_at_same_rate() {
         let input = snapcast_proto::SampleFormat::new(44_100, 16, 1);
@@ -1005,7 +1401,19 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "resampler")]
+    #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
+    #[test]
+    fn pi_controller_deadband_and_clamp_behavior() {
+        let mut ctl = RatioPiController::new(100.0, 1);
+        let ratio = ctl.update(101.0).unwrap();
+        assert_eq!(ratio, 1.0);
+
+        let mut ctl = RatioPiController::new(100.0, 1);
+        let ratio = ctl.update(-10_000.0).unwrap();
+        assert_eq!(ratio, 1.0 + RatioPiController::MAX_RELATIVE_DELTA);
+    }
+
+    #[cfg(all(feature = "resampler", not(feature = "adaptive-resampling")))]
     #[test]
     fn variable_callbacks_preserve_ordered_resampler_output() {
         use snapcast_client::resampler::Resampler;

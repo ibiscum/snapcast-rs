@@ -113,17 +113,19 @@ jobs:
         run: |
           cargo build --release --target ${{ matrix.target }} -p snapclient-rs
           cargo build --release --target ${{ matrix.target }} -p snapserver-rs --features flac
-      - name: Package binaries (target triple in the filename so they don't collide)
+      # Use the packaging tool from the workflow revision, including when
+      # rebuilding an older tag which predates the tool.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          sparse-checkout: scripts/package-release-binaries.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Package binaries and licence files
         shell: bash
         run: |
-          set -euo pipefail
-          mkdir -p dist
-          ext=""
-          case "${{ matrix.target }}" in
-            *windows*) ext=".exe" ;;
-          esac
-          cp "target/${{ matrix.target }}/release/snapclient-rs${ext}" "dist/snapclient-rs-${{ matrix.target }}${ext}"
-          cp "target/${{ matrix.target }}/release/snapserver-rs${ext}" "dist/snapserver-rs-${{ matrix.target }}${ext}"
+          python -I release-tools/scripts/package-release-binaries.py "${{ matrix.target }}" "target/${{ matrix.target }}/release" dist --licence-root .
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -139,6 +141,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag_name }}
+          persist-credentials: false
       - uses: actions/create-github-app-token@v2
         id: app-token
         with:
@@ -148,9 +154,15 @@ jobs:
       - name: Upload to GitHub Release
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        shell: bash
         run: |
+          set -euo pipefail
+          licences=(LICENSE)
+          if [[ -f LICENSES/Apache-2.0.txt ]]; then
+            licences+=(LICENSES/Apache-2.0.txt)
+          fi
           gh release upload "${{ needs.resolve-tag.outputs.tag_name }}" \
-            snapcast-rs-*/* \
+            snapcast-rs-*/* "${licences[@]}" \
             --repo "${{ github.repository }}" \
             --clobber
 
@@ -209,6 +221,7 @@ jobs:
             done
           }
 
+          licences_verified=false
           publish_crate() {
             local package_name="$1"
             local version
@@ -219,6 +232,14 @@ jobs:
               return 0
             fi
 
+            if [[ "$licences_verified" == false ]]; then
+              if [[ ! -f scripts/test-license-packaging.sh ]]; then
+                echo "::error::This revision does not include the crate licence packaging check."
+                exit 1
+              fi
+              bash scripts/test-license-packaging.sh
+              licences_verified=true
+            fi
             cargo publish --locked -p "$package_name"
             wait_for_crate "$package_name" "$version"
           }

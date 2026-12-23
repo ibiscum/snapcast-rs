@@ -73,7 +73,10 @@ pub(crate) fn group_on_name_changed(group_id: &str, name: &str) -> Value {
 
 /// `Stream.OnUpdate` — stream state changed.
 pub(crate) fn stream_on_update(stream_id: &str, stream: Value) -> Value {
-    notification("Stream.OnUpdate", json!({"id": stream_id, "stream": stream}))
+    notification(
+        "Stream.OnUpdate",
+        json!({"id": stream_id, "stream": stream}),
+    )
 }
 
 /// `Stream.OnProperties` — stream metadata changed.
@@ -86,7 +89,11 @@ pub(crate) fn stream_on_properties(stream_id: &str, properties: Value) -> Value 
 
 /// `Server.OnUpdate` — full server state changed.
 pub(crate) fn server_on_update(status: Value) -> Value {
-    notification("Server.OnUpdate", status)
+    if status.is_object() {
+        notification("Server.OnUpdate", status)
+    } else {
+        notification("Server.OnUpdate", json!({}))
+    }
 }
 
 #[cfg(test)]
@@ -367,5 +374,13 @@ mod tests {
         let update = server_on_update(json!({"server":{"groups":[]}}));
         assert_eq!(update["method"], "Server.OnUpdate");
         assert_eq!(update["params"]["server"]["groups"], json!([]));
+    }
+
+    #[test]
+    fn server_on_update_non_object_status_falls_back_to_empty_object() {
+        let update = server_on_update(Value::Null);
+        assert_eq!(update["method"], "Server.OnUpdate");
+        assert_eq!(update["params"], json!({}));
+        assert!(update["params"].is_object());
     }
 }

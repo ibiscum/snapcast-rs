@@ -102,6 +102,8 @@ mod tests {
 
     #[test]
     fn header_constants_match_wire_layout() {
+        assert_eq!(F32LZ4_MAGIC, b"F32L");
+        assert_eq!(F32LZ4_ENC_MARKER, b"ENC\0");
         assert_eq!(F32LZ4_MAGIC.len(), 4);
         assert_eq!(F32LZ4_ENC_MARKER.len(), 4);
         assert_eq!(
@@ -138,9 +140,21 @@ mod tests {
 
     #[cfg(feature = "encryption")]
     #[test]
+    fn derived_key_is_psk_sensitive() {
+        let salt = random_salt();
+        let key1 = derive_encryption_key(b"my-psk-a", &salt);
+        let key2 = derive_encryption_key(b"my-psk-b", &salt);
+        assert_ne!(key1, key2);
+    }
+
+    #[cfg(feature = "encryption")]
+    #[test]
     fn counter_nonce_layout_is_stable() {
         let nonce = make_counter_nonce(0x0102_0304_0506_0708);
-        assert_eq!(&nonce[..8], &[0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]);
+        assert_eq!(
+            &nonce[..8],
+            &[0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]
+        );
         assert_eq!(&nonce[8..], &[0, 0, 0, 0]);
     }
 
@@ -154,5 +168,17 @@ mod tests {
         let (nonce, ct) = split_encrypted_chunk(&frame).expect("valid minimum chunk");
         assert_eq!(nonce, [7u8; CRYPTO_NONCE_LEN]);
         assert_eq!(ct.len(), CRYPTO_TAG_LEN);
+    }
+
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn split_encrypted_chunk_preserves_nonce_and_ciphertext_sections() {
+        let mut frame = vec![0u8; CRYPTO_NONCE_LEN + CRYPTO_TAG_LEN + 3];
+        for (i, b) in frame.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        let (nonce, ct) = split_encrypted_chunk(&frame).expect("valid encrypted chunk");
+        assert_eq!(nonce, frame[..CRYPTO_NONCE_LEN]);
+        assert_eq!(ct, &frame[CRYPTO_NONCE_LEN..]);
     }
 }

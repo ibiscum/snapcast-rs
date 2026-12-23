@@ -22,24 +22,24 @@ use snapcast_proto::sample_format::SampleFormatError;
 fn arb_field_token() -> impl Strategy<Value = String> {
     prop_oneof![
         // Plain decimal numbers (incl. leading zeros, in and out of u32 range).
-        "[0-9]{0,12}",
+        8 => "[0-9]{0,10}",
         // Wildcard sentinel.
-        Just("*".to_string()),
+        2 => Just("*".to_string()),
         // Signed numbers (negatives are rejected by u32 parse).
-        "[+-]?[0-9]{0,10}",
+        2 => "[+-]?[0-9]{0,8}",
         // Whitespace-padded numbers (rejected: parse does not trim).
-        " *[0-9]{0,6} *",
+        1 => " *[0-9]{0,6} *",
         // Non-numeric junk.
-        "[a-zA-Z]{0,6}",
+        1 => "[a-zA-Z]{0,6}",
         // Values guaranteed to overflow u32.
-        Just("4294967296".to_string()),
-        Just("99999999999999999999".to_string()),
+        1 => Just("4294967296".to_string()),
+        1 => Just("99999999999999999999".to_string()),
         // Values > u16::MAX but <= u32::MAX (u32 parse OK, then rejected by
         // checked conversion to u16).
-        Just("70000".to_string()),
-        Just("65536".to_string()),
+        1 => Just("70000".to_string()),
+        1 => Just("65536".to_string()),
         // Unicode / non-ASCII digits and symbols.
-        "\\PC{0,4}",
+        1 => "\\PC{0,2}",
     ]
 }
 
@@ -47,6 +47,11 @@ fn arb_field_token() -> impl Strategy<Value = String> {
 /// exercise "too few" (0,1,2), "just right" (3), and "too many" (4,5) parts.
 fn arb_colon_string() -> impl Strategy<Value = String> {
     prop::collection::vec(arb_field_token(), 0..=5).prop_map(|parts| parts.join(":"))
+}
+
+fn parse_expect(text: &str) -> SampleFormat {
+    SampleFormat::from_str(text)
+        .unwrap_or_else(|err| panic!("expected parse success for {text:?}, got {err:?}"))
 }
 
 proptest! {
@@ -107,7 +112,7 @@ proptest! {
         channels in any::<u16>(),
     ) {
         let text = format!("{rate}:{bits}:{channels}");
-        let sf = SampleFormat::from_str(&text).expect("valid triplet must parse");
+        let sf = parse_expect(&text);
         prop_assert_eq!(sf.rate(), rate);
         prop_assert_eq!(sf.bits(), bits);
         prop_assert_eq!(sf.channels(), channels);
@@ -129,10 +134,39 @@ proptest! {
         let chan_tok = if chan_wild { "*".to_string() } else { channels.to_string() };
         let text = format!("{rate_tok}:{bits_tok}:{chan_tok}");
 
-        let sf = SampleFormat::from_str(&text).expect("wildcarded triplet must parse");
+        let sf = parse_expect(&text);
         prop_assert_eq!(sf.rate(), if rate_wild { 0 } else { rate });
         prop_assert_eq!(sf.bits(), if bits_wild { 0 } else { bits });
         prop_assert_eq!(sf.channels(), if chan_wild { 0 } else { channels });
+    }
+
+    /// `0` and `*` are equivalent "unspecified" sentinels in each field.
+    #[test]
+    fn zero_and_wildcard_are_equivalent_per_field(
+        rate in any::<u32>(),
+        bits in any::<u16>(),
+        channels in any::<u16>(),
+    ) {
+        let rate_zero = format!("0:{bits}:{channels}");
+        let rate_wild = format!("*:{bits}:{channels}");
+        prop_assert_eq!(
+            parse_expect(&rate_zero),
+            parse_expect(&rate_wild)
+        );
+
+        let bits_zero = format!("{rate}:0:{channels}");
+        let bits_wild = format!("{rate}:*:{channels}");
+        prop_assert_eq!(
+            parse_expect(&bits_zero),
+            parse_expect(&bits_wild)
+        );
+
+        let chan_zero = format!("{rate}:{bits}:0");
+        let chan_wild = format!("{rate}:{bits}:*");
+        prop_assert_eq!(
+            parse_expect(&chan_zero),
+            parse_expect(&chan_wild)
+        );
     }
 
     /// Explicit `0` literals are accepted and preserved as zeros (same
@@ -143,12 +177,12 @@ proptest! {
         channels in any::<u16>(),
     ) {
         let text = format!("{rate}:0:{channels}");
-        let sf = SampleFormat::from_str(&text).expect("zero-literal triplet must parse");
+        let sf = parse_expect(&text);
         prop_assert_eq!(sf.rate(), rate);
         prop_assert_eq!(sf.bits(), 0);
         prop_assert_eq!(sf.channels(), channels);
 
-        let all_zero = SampleFormat::from_str("0:0:0").expect("all-zero triplet must parse");
+        let all_zero = parse_expect("0:0:0");
         prop_assert_eq!(all_zero, SampleFormat::default());
     }
 

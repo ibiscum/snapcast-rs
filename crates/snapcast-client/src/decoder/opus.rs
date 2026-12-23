@@ -49,6 +49,9 @@ fn parse_opus_header(payload: &[u8]) -> Result<SampleFormat> {
     if channels == 0 || rate == 0 || bits == 0 {
         bail!("invalid Opus header: rate={rate}, bits={bits}, channels={channels}");
     }
+    if bits != 16 {
+        bail!("invalid Opus header: expected 16-bit samples, got {bits}");
+    }
     Ok(SampleFormat::new(rate, bits, channels))
 }
 
@@ -56,6 +59,7 @@ fn parse_opus_header(payload: &[u8]) -> Result<SampleFormat> {
 pub struct OpusDecoder {
     decoder: OpusDec,
     sample_format: SampleFormat,
+    channels: usize,
     pcm_buf: Vec<i16>,
 }
 
@@ -81,12 +85,12 @@ impl Decoder for OpusDecoder {
                 return Ok(false);
             }
         };
-        let total_samples = decoded_samples * self.sample_format.channels() as usize;
-        let mut out = Vec::with_capacity(total_samples * 2);
+        let total_samples = decoded_samples * self.channels;
+        data.clear();
+        data.reserve(total_samples * 2);
         for &s in &self.pcm_buf[..total_samples] {
-            out.extend_from_slice(&s.to_le_bytes());
+            data.extend_from_slice(&s.to_le_bytes());
         }
-        *data = out;
         Ok(true)
     }
 }
@@ -99,6 +103,7 @@ pub fn create(header: &CodecHeader) -> Result<OpusDecoder> {
     Ok(OpusDecoder {
         decoder: dec,
         sample_format: sf,
+        channels: sf.channels() as usize,
         pcm_buf: vec![0i16; MAX_FRAME_SIZE * sf.channels() as usize],
     })
 }
@@ -181,6 +186,12 @@ mod tests {
     }
 
     #[test]
+    fn parse_pseudo_header_non_16bit_fails() {
+        let err = parse_opus_header(&opus_header(48_000, 24, 2)).unwrap_err();
+        assert!(err.to_string().contains("expected 16-bit samples"));
+    }
+
+    #[test]
     fn parse_opus_head_too_small_fails() {
         let mut h = opus_head(48_000, 2);
         h.truncate(18);
@@ -237,5 +248,34 @@ mod tests {
         assert_eq!(sf.rate(), 48000);
         assert_eq!(sf.bits(), 16);
         assert_eq!(sf.channels(), 1);
+    }
+
+    #[test]
+    fn create_caches_channel_count_and_pcm_capacity() {
+        let header = CodecHeader {
+            codec: "opus".into(),
+            payload: opus_header(48000, 16, 2),
+        };
+        let dec = create(&header).unwrap();
+        assert_eq!(dec.channels, 2);
+        assert_eq!(dec.pcm_buf.len(), MAX_FRAME_SIZE * 2);
+    }
+
+    #[test]
+    fn set_header_updates_cached_channel_count() {
+        let mut dec = create(&CodecHeader {
+            codec: "opus".into(),
+            payload: opus_header(48000, 16, 2),
+        })
+        .unwrap();
+        assert_eq!(dec.channels, 2);
+
+        dec.set_header(&CodecHeader {
+            codec: "opus".into(),
+            payload: opus_header(48000, 16, 1),
+        })
+        .unwrap();
+        assert_eq!(dec.channels, 1);
+        assert_eq!(dec.pcm_buf.len(), MAX_FRAME_SIZE);
     }
 }

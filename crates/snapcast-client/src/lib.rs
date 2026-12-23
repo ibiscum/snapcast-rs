@@ -300,6 +300,8 @@ impl SnapClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "websocket")]
+    use futures_util::{SinkExt, StreamExt};
     use snapcast_proto::MessageType;
     use snapcast_proto::message::base::BaseMessage;
     #[cfg(feature = "websocket")]
@@ -315,8 +317,6 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::timeout;
-    #[cfg(feature = "websocket")]
-    use futures_util::{SinkExt, StreamExt};
     #[cfg(feature = "websocket")]
     use tokio_tungstenite::accept_async;
     #[cfg(feature = "websocket")]
@@ -491,6 +491,36 @@ mod tests {
 
         let err = client.run().await.unwrap_err();
         assert!(err.to_string().contains("unsupported scheme"));
+        let err = client.run().await.unwrap_err();
+        assert!(err.to_string().contains("run() already called"));
+    }
+
+    #[tokio::test]
+    async fn canceled_run_consumes_run_slot() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut client, _events, _audio) = SnapClient::new(loopback_config(&listener));
+
+        let mut run_future = Box::pin(client.run());
+
+        timeout(TEST_TIMEOUT, async {
+            tokio::select! {
+                _ = async {
+                    let (mut peer, _) = listener.accept().await.unwrap();
+                    assert_eq!(
+                        read_message_header(&mut peer).await.msg_type,
+                        MessageType::Hello
+                    );
+                    assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
+                } => {}
+                result = &mut run_future => {
+                    panic!("run finished unexpectedly before cancellation: {result:?}");
+                }
+            }
+        })
+        .await
+        .expect("run cancellation setup timed out");
+        drop(run_future);
+
         let err = client.run().await.unwrap_err();
         assert!(err.to_string().contains("run() already called"));
     }
@@ -707,22 +737,27 @@ mod tests {
                     codec: "null".into(),
                     payload: vec![],
                 });
-                ws.send(Message::Binary(factory::serialize(&mut base, &codec).unwrap().into()))
-                    .await
-                    .unwrap();
+                ws.send(Message::Binary(
+                    factory::serialize(&mut base, &codec).unwrap().into(),
+                ))
+                .await
+                .unwrap();
 
                 base.msg_type = MessageType::WireChunk;
                 let chunk = MessagePayload::WireChunk(WireChunk {
                     timestamp: Timeval::default(),
                     payload: vec![0x00, 0x40, 0x00, 0xC0],
                 });
-                ws.send(Message::Binary(factory::serialize(&mut base, &chunk).unwrap().into()))
-                    .await
-                    .unwrap();
+                ws.send(Message::Binary(
+                    factory::serialize(&mut base, &chunk).unwrap().into(),
+                ))
+                .await
+                .unwrap();
 
                 let stream_started = timeout(Duration::from_secs(2), async {
                     loop {
-                        if let Some(ClientEvent::StreamStarted { codec, .. }) = events.recv().await {
+                        if let Some(ClientEvent::StreamStarted { codec, .. }) = events.recv().await
+                        {
                             return codec;
                         }
                     }

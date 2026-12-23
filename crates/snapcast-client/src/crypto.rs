@@ -1,10 +1,16 @@
 //! ChaCha20-Poly1305 decryption for audio chunks.
 
-use chacha20poly1305::aead::{Aead, KeyInit};
-use chacha20poly1305::{ChaCha20Poly1305, Nonce};
-use snapcast_proto::f32lz4::{derive_encryption_key, split_encrypted_chunk};
+use chacha20poly1305::aead::{AeadInOut, KeyInit};
 #[cfg(test)]
-use snapcast_proto::f32lz4::{CRYPTO_KEY_LEN, CRYPTO_NONCE_LEN, CRYPTO_TAG_LEN};
+use chacha20poly1305::aead::Aead;
+use chacha20poly1305::{ChaCha20Poly1305, Nonce, Tag};
+#[cfg(test)]
+use snapcast_proto::f32lz4::CRYPTO_KEY_LEN;
+use snapcast_proto::f32lz4::{
+    CRYPTO_NONCE_LEN, CRYPTO_TAG_LEN, derive_encryption_key, split_encrypted_chunk,
+};
+
+const MIN_ENCRYPTED_CHUNK_LEN: usize = CRYPTO_NONCE_LEN + CRYPTO_TAG_LEN;
 
 /// Audio chunk decryptor.
 pub struct ChunkDecryptor {
@@ -21,10 +27,36 @@ impl ChunkDecryptor {
     }
 
     /// Decrypt a chunk. Input: `[nonce][ciphertext + tag]`.
+    #[cfg(test)]
     pub fn decrypt(&self, data: &[u8]) -> Result<Vec<u8>, chacha20poly1305::Error> {
-        let (nonce_bytes, ciphertext) = split_encrypted_chunk(data).ok_or(chacha20poly1305::Error)?;
+        let mut out = Vec::with_capacity(data.len().saturating_sub(MIN_ENCRYPTED_CHUNK_LEN));
+        self.decrypt_into(data, &mut out)?;
+        Ok(out)
+    }
+
+    /// Decrypt a chunk into a caller-provided output buffer.
+    ///
+    /// Input layout: `[nonce][ciphertext + tag]`.
+    pub fn decrypt_into(
+        &self,
+        data: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), chacha20poly1305::Error> {
+        if data.len() < MIN_ENCRYPTED_CHUNK_LEN {
+            return Err(chacha20poly1305::Error);
+        }
+        let (nonce_bytes, ciphertext_and_tag) =
+            split_encrypted_chunk(data).ok_or(chacha20poly1305::Error)?;
+        let ciphertext_len = ciphertext_and_tag.len() - CRYPTO_TAG_LEN;
+        let (ciphertext, tag_bytes) = ciphertext_and_tag.split_at(ciphertext_len);
+        let tag: Tag = tag_bytes.try_into().map_err(|_| chacha20poly1305::Error)?;
         let nonce = Nonce::from(nonce_bytes);
-        self.cipher.decrypt(&nonce, ciphertext)
+        out.clear();
+        out.reserve(ciphertext.len());
+        out.extend_from_slice(ciphertext);
+        self.cipher
+            .decrypt_inout_detached(&nonce, b"", out.as_mut_slice().into(), &tag)?;
+        Ok(())
     }
 }
 
@@ -39,7 +71,6 @@ mod tests {
     }
 
     fn random_nonce() -> [u8; CRYPTO_NONCE_LEN] {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let mut nonce = [0u8; CRYPTO_NONCE_LEN];
         getrandom::fill(&mut nonce).expect("OS RNG unavailable");
         nonce
@@ -111,16 +142,14 @@ mod tests {
     fn decrypt_short_input_fails() {
         let salt = random_salt();
         let dec = ChunkDecryptor::new("key", &salt);
+        let input = [0u8; MIN_ENCRYPTED_CHUNK_LEN];
         for len in [
             0,
             CRYPTO_NONCE_LEN - 1,
             CRYPTO_NONCE_LEN,
             CRYPTO_NONCE_LEN + CRYPTO_TAG_LEN - 1,
         ] {
-            assert!(
-                dec.decrypt(&vec![0u8; len]).is_err(),
-                "length {len} should be rejected"
-            );
+            assert!(dec.decrypt(&input[..len]).is_err(), "length {len} should be rejected");
         }
     }
 
@@ -208,5 +237,27 @@ mod tests {
 
         let wrong_dec = ChunkDecryptor::new("key", &salt);
         assert!(wrong_dec.decrypt(&chunk).is_err());
+    }
+
+    #[test]
+    fn decrypt_into_reuses_output_buffer_and_matches_decrypt() {
+        let psk = "key";
+        let salt = random_salt();
+        let nonce = random_nonce();
+        let plaintext = b"decrypt-into-reuse";
+        let chunk = encrypt_chunk(psk, &salt, nonce, plaintext);
+        let dec = ChunkDecryptor::new(psk, &salt);
+
+        let mut out = vec![0xAA; 64];
+        dec.decrypt_into(&chunk, &mut out).unwrap();
+        let cap_after_first = out.capacity();
+        assert_eq!(out, plaintext);
+        assert_eq!(dec.decrypt(&chunk).unwrap(), out);
+
+        let nonce_2 = random_nonce();
+        let chunk_2 = encrypt_chunk(psk, &salt, nonce_2, b"tiny");
+        dec.decrypt_into(&chunk_2, &mut out).unwrap();
+        assert_eq!(out, b"tiny");
+        assert!(out.capacity() >= cap_after_first);
     }
 }

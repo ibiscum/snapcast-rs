@@ -88,7 +88,10 @@ async fn server_distributes_and_client_consumes_pcm_fixture() {
     let mut client = connect_client(server.port).await;
 
     let sender_path = path.clone();
-    let sender = tokio::spawn(stream_fixture_to_server(sender_path, server.audio_tx.clone()));
+    let sender = tokio::spawn(stream_fixture_to_server(
+        sender_path,
+        server.audio_tx.clone(),
+    ));
 
     let (host, port) = expect_event(&mut client.events, 2_000, |e| match e {
         ClientEvent::Connected { host, port } => Some((host, port)),
@@ -98,16 +101,17 @@ async fn server_distributes_and_client_consumes_pcm_fixture() {
     assert_eq!(host, "127.0.0.1");
     assert_eq!(port, server.port);
 
-    let (buffer_ms, latency, volume, muted) = expect_event(&mut client.events, 2_000, |e| match e {
-        ClientEvent::ServerSettings {
-            buffer_ms,
-            latency,
-            volume,
-            muted,
-        } => Some((buffer_ms, latency, volume, muted)),
-        _ => None,
-    })
-    .await;
+    let (buffer_ms, latency, volume, muted) =
+        expect_event(&mut client.events, 2_000, |e| match e {
+            ClientEvent::ServerSettings {
+                buffer_ms,
+                latency,
+                volume,
+                muted,
+            } => Some((buffer_ms, latency, volume, muted)),
+            _ => None,
+        })
+        .await;
     assert!(buffer_ms > 0, "expected positive server buffer");
     assert!(latency >= 0, "expected non-negative latency");
     assert!(volume <= 100, "expected bounded volume");
@@ -170,9 +174,7 @@ fn stereo_pcm_fixture_has_expected_size_and_layout() {
     let path = fixture_path();
     write_stereo_pcm_fixture(&path);
 
-    let file_size = std::fs::metadata(&path)
-        .expect("fixture metadata")
-        .len();
+    let file_size = std::fs::metadata(&path).expect("fixture metadata").len();
     let expected_size =
         SAMPLE_RATE as u64 * DURATION_SECS as u64 * CHANNELS as u64 * (BITS_PER_SAMPLE as u64 / 8);
     assert_eq!(file_size, expected_size, "unexpected fixture byte size");
@@ -189,7 +191,10 @@ fn stereo_pcm_fixture_has_expected_size_and_layout() {
 
     assert_eq!(l0, 0, "first left sample should be sine(0)");
     assert_eq!(r0, 0, "first right sample should be sine(0)");
-    assert_eq!(l1, r1, "fixture should duplicate mono tone to both channels");
+    assert_eq!(
+        l1, r1,
+        "fixture should duplicate mono tone to both channels"
+    );
 
     std::fs::remove_file(&path).expect("failed to remove fixture file");
 }
