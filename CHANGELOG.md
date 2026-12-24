@@ -22,6 +22,7 @@
 * **profiling:** consolidate the runbook around successful, retained FLAC/ALSA improvements and explicitly de-prioritize the unsuccessful threshold-gated FLAC buffering proposal
 * **profiling:** add batch-6 `flac-codec` vs `rusty_flac` A/B findings to the runbook with an explicit recommendation to prefer `rusty_flac` on this workload based on absolute-counter wins
 * **profiling:** add paired batch-7 OFF/ON command blocks with backend-neutral (`flac_codec` + `rusty_flac`) symbol regexes for apples-to-apples hotspot attribution
+* **profiling:** add batch-7 OFF/ON comparison results and recommendation to keep `snapcast-client/flac-rusty-decode` as preferred backend on this workload
 
 ## [0.19.0-ibiscum.1]
 
