@@ -230,9 +230,9 @@ flamegraph --perfdata perf.data.1 -o docs/flamegraph-plughw.svg --title "snapcli
 flamegraph --perfdata perf.data.2 -o docs/flamegraph-hw.svg --title "snapclient-rs ALSA hw" --subtitle "from perf.data.2"
 ```
 
-![ALSA plughw flamegraph](./flamegraph-plughw.svg)
+![ALSA plughw flamegraph](https://raw.githubusercontent.com/ibiscum/snapcast-rs/main/docs/flamegraph-plughw.svg)
 
-![ALSA hw flamegraph](./flamegraph-hw.svg)
+![ALSA hw flamegraph](https://raw.githubusercontent.com/ibiscum/snapcast-rs/main/docs/flamegraph-hw.svg)
 
 Observed outcome aligns with `perf report`: `plughw` spends visible time in ALSA float-to-integer conversion while `hw` removes that hotspot. Remaining heavy cost is split between app code (`snapclient-rs`) and kernel/audio-driver paths.
 
