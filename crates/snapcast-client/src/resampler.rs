@@ -327,7 +327,8 @@ fn decode_interleaved_samples(input: &[u8], mode: DecodeMode, out: &mut [f64]) {
     match mode {
         DecodeMode::I16 => {
             for (dst, sample_bytes) in out.iter_mut().zip(input.chunks_exact(2)) {
-                *dst = i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f64 * I16_SCALE_F64;
+                *dst =
+                    i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f64 * I16_SCALE_F64;
             }
         }
         DecodeMode::I24InLe32 => {

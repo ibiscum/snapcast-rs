@@ -1,0 +1,12 @@
+
+ Performance counter stats for 'timeout 30s target/profiling/snapclient-rs --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 --logsink null tcp://192.168.8.100:1704' (5 runs):
+
+            596,52 msec task-clock                                                              ( +-  1,11% )
+       987.908.769      cycles                                                                  ( +-  0,93% )
+     1.308.384.470      instructions                                                            ( +-  0,69% )
+       199.353.947      branches                                                                ( +-  0,96% )
+         3.517.920      branch-misses                                                           ( +-  1,57% )
+           818.380      cache-misses                                                            ( +-  2,73% )
+
+      30,009930313 +- 0,003519355 seconds time elapsed  ( +-  0,01% )
+

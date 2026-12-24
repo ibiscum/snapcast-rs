@@ -1,0 +1,28 @@
+Files:
+  - perf-profiling-batch6-on-1.data
+  - perf-profiling-batch6-on-2.data
+  - perf-profiling-batch6-on-3.data
+  - perf-profiling-batch6-on-4.data
+  - perf-profiling-batch6-on-5.data
+
+symbol-regex                                  mean%  median%     min%     max%
+------------------------------------------ -------- -------- -------- --------
+flac_codec::decode::read_subframe             0.000    0.000    0.000    0.000
+flac_codec::decode::read_residuals            0.000    0.000    0.000    0.000
+FlacByteReader.*::read|FlacByteReader.*Read>::read    0.000    0.000    0.000    0.000
+FlacDecoder.*::decode|FlacDecoder.*Decoder>::decode   10.490   10.410    9.700   11.970
+snapclient_rs::player::write_samples_to_output    0.084    0.000    0.000    0.420
+get_player_chunk_or_silence|snapcast_client::stream::Stream::get_player_chunk_or_silence    0.338    0.370    0.000    0.900
+memcpy                                        0.340    0.420    0.000    0.850
+malloc|calloc|cfree                           0.594    0.420    0.000    1.290
+
+Per-file sums (percent):
+pattern	perf-profiling-batch6-on-1.data	perf-profiling-batch6-on-2.data	perf-profiling-batch6-on-3.data	perf-profiling-batch6-on-4.data	perf-profiling-batch6-on-5.data
+flac_codec::decode::read_subframe	0.000	0.000	0.000	0.000	0.000
+flac_codec::decode::read_residuals	0.000	0.000	0.000	0.000	0.000
+FlacByteReader.*::read|FlacByteReader.*Read>::read	0.000	0.000	0.000	0.000	0.000
+FlacDecoder.*::decode|FlacDecoder.*Decoder>::decode	10.620	11.970	9.700	10.410	9.750
+snapclient_rs::player::write_samples_to_output	0.000	0.000	0.420	0.000	0.000
+get_player_chunk_or_silence|snapcast_client::stream::Stream::get_player_chunk_or_silence	0.370	0.000	0.420	0.900	0.000
+memcpy	0.000	0.430	0.420	0.000	0.850
+malloc|calloc|cfree	0.000	1.290	1.260	0.000	0.420

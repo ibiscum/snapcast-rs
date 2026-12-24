@@ -6,18 +6,32 @@
 use anyhow::{Result, bail};
 use flac_codec::byteorder::LittleEndian;
 use flac_codec::decode::FlacByteReader;
+#[cfg(feature = "flac-rusty-decode")]
+use rusty_flac::{DecodeError as RustyDecodeError, FrameDecoder as RustyFrameDecoder};
 use snapcast_proto::SampleFormat;
 use snapcast_proto::message::codec_header::CodecHeader;
-use std::io::{Cursor, Read};
+use std::io::{Chain, Cursor, Read};
 
 use crate::decoder::Decoder;
 use crate::stream::SampleEncoding;
+
+const MAX_PENDING_FRAME_BYTES: usize = 1 << 20;
+
+struct FlacStreamInfo {
+    format: SampleFormat,
+    max_block_size: u16,
+}
 
 /// Parse FLAC STREAMINFO from a codec header payload.
 ///
 /// Layout: "fLaC" (4) + block_header (4) + STREAMINFO (34)
 /// STREAMINFO bytes 10-13 contain: sample_rate (20 bits) | channels-1 (3 bits) | bps-1 (5 bits)
+#[cfg(test)]
 fn parse_streaminfo(payload: &[u8]) -> Result<SampleFormat> {
+    Ok(parse_streaminfo_details(payload)?.format)
+}
+
+fn parse_streaminfo_details(payload: &[u8]) -> Result<FlacStreamInfo> {
     if payload.len() < 42 {
         bail!(
             "FLAC header too small ({} bytes, need >= 42)",
@@ -43,6 +57,10 @@ fn parse_streaminfo(payload: &[u8]) -> Result<SampleFormat> {
 
     // STREAMINFO starts at offset 8 (after 4-byte magic + 4-byte block header)
     let si = &payload[8..8 + streaminfo_len];
+    let max_block_size = u16::from_be_bytes([si[2], si[3]]);
+    if max_block_size == 0 {
+        bail!("invalid FLAC STREAMINFO: max block size must be nonzero");
+    }
 
     // Bytes 10-13 of STREAMINFO (offsets 10..14 from si start):
     // 20 bits sample rate | 3 bits (channels-1) | 5 bits (bps-1) | 36 bits total samples
@@ -60,11 +78,10 @@ fn parse_streaminfo(payload: &[u8]) -> Result<SampleFormat> {
         bail!("invalid FLAC STREAMINFO: bits per sample must be in 4..=32");
     }
 
-    Ok(SampleFormat::new(
-        sample_rate,
-        bits_per_sample as u16,
-        channels as u16,
-    ))
+    Ok(FlacStreamInfo {
+        format: SampleFormat::new(sample_rate, bits_per_sample as u16, channels as u16),
+        max_block_size,
+    })
 }
 
 fn sample_scale(bits_per_sample: u32) -> Result<f32> {
@@ -80,10 +97,30 @@ fn sample_scale(bits_per_sample: u32) -> Result<f32> {
     Ok(1.0 / denom)
 }
 
+#[cfg(feature = "flac-rusty-decode")]
+fn normalize_signed_sample(value: i32, positive_max: i32) -> f32 {
+    if value >= 0 {
+        value as f32 / positive_max as f32
+    } else {
+        (value as f32 / positive_max as f32).max(-1.0)
+    }
+}
+
+#[cfg(test)]
 fn pcm_to_f32_into(pcm: &[u8], bits_per_sample: u32, out: &mut Vec<u8>) -> Result<()> {
-    let scale = sample_scale(bits_per_sample)
-        .map_err(|_| anyhow::anyhow!("invalid bits_per_sample in FLAC stream: {bits_per_sample}"))?;
+    let scale = sample_scale(bits_per_sample).map_err(|_| {
+        anyhow::anyhow!("invalid bits_per_sample in FLAC stream: {bits_per_sample}")
+    })?;
     let bytes_per_sample = bits_per_sample.div_ceil(8) as usize;
+    pcm_to_f32_into_with_params(pcm, bytes_per_sample, scale, out)
+}
+
+fn pcm_to_f32_into_with_params(
+    pcm: &[u8],
+    bytes_per_sample: usize,
+    scale: f32,
+    out: &mut Vec<u8>,
+) -> Result<()> {
     let sample_count = pcm.len() / bytes_per_sample;
     out.resize(sample_count * 4, 0);
     match bytes_per_sample {
@@ -130,23 +167,219 @@ fn pcm_to_f32_into(pcm: &[u8], bits_per_sample: u32, out: &mut Vec<u8>) -> Resul
 pub struct FlacDecoder {
     sample_format: SampleFormat,
     source_header: Vec<u8>,
-    source_bits: u32,
-    decode_input_scratch: Vec<u8>,
+    source_bytes_per_sample: usize,
+    source_sample_scale: f32,
+    pcm_reserve_hint: usize,
     pcm_scratch: Vec<u8>,
+    pending_frame_bytes: Vec<u8>,
 }
 
 impl FlacDecoder {
     fn new_from_header_payload(header_payload: &[u8]) -> Result<Self> {
-        let sf = parse_streaminfo(header_payload)?;
+        let info = parse_streaminfo_details(header_payload)?;
+        let sf = info.format;
+        let source_bits = u32::from(sf.bits());
+        let source_bytes_per_sample = source_bits.div_ceil(8) as usize;
+        let source_sample_scale = sample_scale(source_bits).map_err(|_| {
+            anyhow::anyhow!("invalid bits_per_sample in FLAC stream: {source_bits}")
+        })?;
+        let pcm_reserve_hint =
+            usize::from(info.max_block_size) * usize::from(sf.channels()) * source_bytes_per_sample;
         // Report 32-bit because we output f32 samples regardless of source bit depth.
         let output_format = SampleFormat::new(sf.rate(), 32, sf.channels());
         Ok(Self {
             sample_format: output_format,
             source_header: header_payload.to_vec(),
-            source_bits: sf.bits().into(),
-            decode_input_scratch: Vec::new(),
+            source_bytes_per_sample,
+            source_sample_scale,
+            pcm_reserve_hint,
             pcm_scratch: Vec::new(),
+            pending_frame_bytes: Vec::new(),
         })
+    }
+
+    fn prepare_pcm_scratch(&mut self) {
+        self.pcm_scratch.clear();
+        if self.pcm_scratch.capacity() < self.pcm_reserve_hint {
+            self.pcm_scratch
+                .reserve(self.pcm_reserve_hint - self.pcm_scratch.capacity());
+        }
+    }
+
+    fn convert_pcm_to_output(&mut self, output: &mut Vec<u8>) -> Result<bool> {
+        if self.pcm_scratch.is_empty() {
+            return Ok(false);
+        }
+        let expected_out_len = (self.pcm_scratch.len() / self.source_bytes_per_sample) * 4;
+        if output.capacity() < expected_out_len {
+            output.reserve(expected_out_len - output.capacity());
+        }
+        pcm_to_f32_into_with_params(
+            &self.pcm_scratch,
+            self.source_bytes_per_sample,
+            self.source_sample_scale,
+            output,
+        )?;
+        Ok(true)
+    }
+
+    fn decode_frame_bytes(
+        &mut self,
+        frame_bytes: &[u8],
+        prefixed_stream: bool,
+        output: &mut Vec<u8>,
+    ) -> Result<bool> {
+        self.prepare_pcm_scratch();
+        let input = if prefixed_stream {
+            DecodeInput::FullStream(Cursor::new(frame_bytes))
+        } else {
+            DecodeInput::HeaderAndFrames(
+                Cursor::new(self.source_header.as_slice()).chain(Cursor::new(frame_bytes)),
+            )
+        };
+        let mut reader = match FlacByteReader::<_, LittleEndian>::new(input) {
+            Ok(reader) => reader,
+            Err(error) => {
+                tracing::warn!(codec = "flac", error = %error, "decode failed for FLAC chunk");
+                return Ok(false);
+            }
+        };
+        if let Err(error) = reader.read_to_end(&mut self.pcm_scratch) {
+            tracing::warn!(codec = "flac", error = %error, "decode failed for FLAC chunk");
+            return Ok(false);
+        }
+        self.convert_pcm_to_output(output)
+    }
+}
+
+enum DecodeInput<'a> {
+    FullStream(Cursor<&'a [u8]>),
+    HeaderAndFrames(Chain<Cursor<&'a [u8]>, Cursor<&'a [u8]>>),
+}
+
+impl Read for DecodeInput<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::FullStream(cursor) => cursor.read(buf),
+            Self::HeaderAndFrames(chain) => chain.read(buf),
+        }
+    }
+}
+
+#[cfg(feature = "flac-rusty-decode")]
+/// FLAC decoder backend using `rusty_flac::FrameDecoder` for incremental frame decode.
+pub struct RustyFlacDecoder {
+    sample_format: SampleFormat,
+    source_bits_per_sample: u32,
+    source_positive_max: i32,
+    frame_decoder: RustyFrameDecoder,
+    interleaved_scratch: Vec<i32>,
+    pending_frame_bytes: Vec<u8>,
+}
+
+#[cfg(feature = "flac-rusty-decode")]
+impl RustyFlacDecoder {
+    fn new_from_header_payload(header_payload: &[u8]) -> Result<Self> {
+        let info = parse_streaminfo_details(header_payload)?;
+        let sf = info.format;
+        let source_bits_per_sample = u32::from(sf.bits());
+        let source_positive_max = if source_bits_per_sample == 32 {
+            i32::MAX
+        } else {
+            ((1_i64 << (source_bits_per_sample - 1)) - 1) as i32
+        };
+        let stream_info =
+            rusty_flac::StreamInfo::parse(&header_payload[8..42]).map_err(|error| {
+                anyhow::anyhow!("invalid FLAC STREAMINFO for rusty_flac backend: {error}")
+            })?;
+        let frame_decoder = RustyFrameDecoder::new(stream_info)
+            .map_err(|error| anyhow::anyhow!("failed to initialize rusty_flac decoder: {error}"))?;
+
+        Ok(Self {
+            sample_format: SampleFormat::new(sf.rate(), 32, sf.channels()),
+            source_bits_per_sample,
+            source_positive_max,
+            frame_decoder,
+            interleaved_scratch: Vec::new(),
+            pending_frame_bytes: Vec::new(),
+        })
+    }
+
+    fn flac_frame_payload_offset(data: &[u8]) -> Result<usize> {
+        if !data.starts_with(b"fLaC") {
+            return Ok(0);
+        }
+        let mut pos = 4usize;
+        loop {
+            if pos + 4 > data.len() {
+                bail!("truncated FLAC metadata header in chunk");
+            }
+            let header = data[pos];
+            let last = (header & 0x80) != 0;
+            let len = ((data[pos + 1] as usize) << 16)
+                | ((data[pos + 2] as usize) << 8)
+                | data[pos + 3] as usize;
+            pos += 4;
+            if pos + len > data.len() {
+                bail!("truncated FLAC metadata block in chunk");
+            }
+            pos += len;
+            if last {
+                return Ok(pos);
+            }
+        }
+    }
+
+    fn decode_frames_into_output(
+        &mut self,
+        frame_bytes: &[u8],
+        output: &mut Vec<u8>,
+    ) -> Result<(bool, usize)> {
+        let mut consumed = 0usize;
+        self.interleaved_scratch.clear();
+        while consumed < frame_bytes.len() {
+            match self.frame_decoder.decode_frame_interleaved::<i32>(
+                &frame_bytes[consumed..],
+                &mut self.interleaved_scratch,
+            ) {
+                Ok((_block_size, used)) => {
+                    if used == 0 {
+                        break;
+                    }
+                    consumed += used;
+                }
+                Err(RustyDecodeError::Truncated) => break,
+                Err(error) => {
+                    if consumed == 0 {
+                        return Err(anyhow::anyhow!("rusty_flac frame decode failed: {error}"));
+                    }
+                    tracing::warn!(
+                        codec = "flac",
+                        error = %error,
+                        "stopping after decoding partial FLAC chunk due to trailing frame error"
+                    );
+                    break;
+                }
+            }
+        }
+
+        if self.interleaved_scratch.is_empty() {
+            return Ok((false, consumed));
+        }
+
+        output.clear();
+        output.reserve(self.interleaved_scratch.len() * 4);
+        let source_bits = self.source_bits_per_sample;
+        let source_positive_max = self.source_positive_max;
+        for sample in &self.interleaved_scratch {
+            let f = if source_bits == 32 && *sample == i32::MIN {
+                -1.0
+            } else {
+                normalize_signed_sample(*sample, source_positive_max)
+            };
+            output.extend_from_slice(&f.to_le_bytes());
+        }
+        Ok((true, consumed))
     }
 }
 
@@ -168,34 +401,162 @@ impl Decoder for FlacDecoder {
 
         tracing::trace!(codec = "flac", input_bytes = data.len(), "decode");
 
-        let input: &[u8] = if data.starts_with(b"fLaC") {
-            data.as_slice()
+        let is_prefixed = data.starts_with(b"fLaC");
+        if is_prefixed {
+            self.pending_frame_bytes.clear();
+            let input_bytes = std::mem::take(data);
+            let decoded = self.decode_frame_bytes(&input_bytes, true, data)?;
+            if !decoded {
+                *data = input_bytes;
+            }
+            return Ok(decoded);
+        }
+
+        if self.pending_frame_bytes.is_empty() {
+            let input_bytes = std::mem::take(data);
+            if self.decode_frame_bytes(&input_bytes, false, data)? {
+                return Ok(true);
+            }
+
+            if input_bytes.len() < MAX_PENDING_FRAME_BYTES {
+                self.pending_frame_bytes.extend_from_slice(&input_bytes);
+            }
+
+            *data = input_bytes;
+            return Ok(false);
+        }
+
+        let needed = self.pending_frame_bytes.len() + data.len();
+        if needed > MAX_PENDING_FRAME_BYTES {
+            tracing::warn!(
+                codec = "flac",
+                buffered_bytes = needed,
+                "dropping oversized buffered FLAC frame data"
+            );
+            self.pending_frame_bytes.clear();
+            return Ok(false);
+        }
+
+        self.pending_frame_bytes.extend_from_slice(data);
+        let pending_bytes = std::mem::take(&mut self.pending_frame_bytes);
+        if !self.decode_frame_bytes(&pending_bytes, false, data)? {
+            self.pending_frame_bytes = pending_bytes;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn output_encoding(&self) -> SampleEncoding {
+        SampleEncoding::Float32
+    }
+}
+
+#[cfg(feature = "flac-rusty-decode")]
+impl Decoder for RustyFlacDecoder {
+    fn set_header(&mut self, header: &CodecHeader) -> Result<SampleFormat> {
+        tracing::trace!(
+            codec = "flac",
+            payload_len = header.payload.len(),
+            "set_header"
+        );
+        *self = Self::new_from_header_payload(&header.payload)?;
+        Ok(self.sample_format)
+    }
+
+    fn decode(&mut self, data: &mut Vec<u8>) -> Result<bool> {
+        if data.is_empty() {
+            return Ok(false);
+        }
+
+        tracing::trace!(codec = "flac", input_bytes = data.len(), "decode");
+
+        let is_prefixed = data.starts_with(b"fLaC");
+        if is_prefixed {
+            self.pending_frame_bytes.clear();
+        }
+        let had_pending = !self.pending_frame_bytes.is_empty();
+        let input_bytes = if had_pending {
+            let mut merged = std::mem::take(&mut self.pending_frame_bytes);
+            merged.extend_from_slice(data);
+            merged
         } else {
-            self.decode_input_scratch.clear();
-            self.decode_input_scratch
-                .reserve(self.source_header.len() + data.len());
-            self.decode_input_scratch
-                .extend_from_slice(&self.source_header);
-            self.decode_input_scratch.extend_from_slice(data);
-            self.decode_input_scratch.as_slice()
+            std::mem::take(data)
         };
-        let cursor = Cursor::new(input);
-        let mut reader = match FlacByteReader::<_, LittleEndian>::new(cursor) {
-            Ok(reader) => reader,
+
+        let payload_offset = match Self::flac_frame_payload_offset(&input_bytes) {
+            Ok(offset) => offset,
             Err(error) => {
-                tracing::warn!(codec = "flac", error = %error, "decode failed for FLAC chunk");
+                tracing::warn!(
+                    codec = "flac",
+                    error = %error,
+                    "failed to parse FLAC metadata header in chunk"
+                );
+                if had_pending {
+                    self.pending_frame_bytes = input_bytes;
+                } else {
+                    *data = input_bytes;
+                }
                 return Ok(false);
             }
         };
-        self.pcm_scratch.clear();
-        if let Err(error) = reader.read_to_end(&mut self.pcm_scratch) {
-            tracing::warn!(codec = "flac", error = %error, "decode failed for FLAC chunk");
+
+        if payload_offset >= input_bytes.len() {
+            if input_bytes.len() <= MAX_PENDING_FRAME_BYTES {
+                self.pending_frame_bytes = input_bytes.clone();
+            } else {
+                tracing::warn!(
+                    codec = "flac",
+                    buffered_bytes = input_bytes.len(),
+                    "dropping oversized buffered FLAC frame data"
+                );
+                self.pending_frame_bytes.clear();
+            }
+            if !had_pending {
+                *data = input_bytes;
+            }
             return Ok(false);
         }
-        if self.pcm_scratch.is_empty() {
+
+        let payload = &input_bytes[payload_offset..];
+        let (decoded, consumed_payload) = match self.decode_frames_into_output(payload, data) {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::warn!(codec = "flac", error = %error, "decode failed for FLAC chunk");
+                if had_pending {
+                    self.pending_frame_bytes = input_bytes;
+                } else {
+                    *data = input_bytes;
+                }
+                return Ok(false);
+            }
+        };
+
+        if !decoded {
+            if input_bytes.len() <= MAX_PENDING_FRAME_BYTES {
+                self.pending_frame_bytes = input_bytes.clone();
+            }
+            if !had_pending {
+                *data = input_bytes;
+            } else {
+                self.pending_frame_bytes = input_bytes;
+            }
             return Ok(false);
         }
-        pcm_to_f32_into(&self.pcm_scratch, self.source_bits, data)?;
+
+        let consumed_total = payload_offset + consumed_payload;
+        let remaining = &input_bytes[consumed_total..];
+        if !remaining.is_empty() {
+            if remaining.len() <= MAX_PENDING_FRAME_BYTES {
+                self.pending_frame_bytes.extend_from_slice(remaining);
+            } else {
+                tracing::warn!(
+                    codec = "flac",
+                    buffered_bytes = remaining.len(),
+                    "dropping oversized buffered FLAC frame remainder"
+                );
+                self.pending_frame_bytes.clear();
+            }
+        }
         Ok(true)
     }
 
@@ -207,6 +568,12 @@ impl Decoder for FlacDecoder {
 /// Create a FlacDecoder from a CodecHeader (convenience for factory use).
 pub fn create(header: &CodecHeader) -> Result<FlacDecoder> {
     FlacDecoder::new_from_header_payload(&header.payload)
+}
+
+#[cfg(feature = "flac-rusty-decode")]
+/// Create a `RustyFlacDecoder` from a `CodecHeader`.
+pub fn create_rusty(header: &CodecHeader) -> Result<RustyFlacDecoder> {
+    RustyFlacDecoder::new_from_header_payload(&header.payload)
 }
 
 #[cfg(test)]
@@ -560,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_prefixed_stream_does_not_use_header_scratch() {
+    fn decode_prefixed_stream_with_embedded_header_succeeds() {
         let header = CodecHeader {
             codec: "flac".into(),
             payload: flac_header_48000_32_2(),
@@ -571,11 +938,11 @@ mod tests {
         data.extend_from_slice(&encode_flac_frames(48_000, 2, 32, &input));
 
         assert!(dec.decode(&mut data).unwrap());
-        assert_eq!(dec.decode_input_scratch.len(), 0);
+        assert_eq!(data.len(), input.len() * 4);
     }
 
     #[test]
-    fn decode_nonprefixed_micro_loop_reuses_scratch_capacities() {
+    fn decode_nonprefixed_micro_loop_reuses_decode_and_output_capacities() {
         let header = CodecHeader {
             codec: "flac".into(),
             payload: flac_header_48000_32_2(),
@@ -586,7 +953,6 @@ mod tests {
         let payload = encode_flac_frames(48_000, 2, 32, &input);
         let mut data = payload.clone();
 
-        let mut prefixed_cap = 0usize;
         let mut pcm_cap = 0usize;
         let mut out_cap = 0usize;
         for _ in 0..200 {
@@ -595,19 +961,12 @@ mod tests {
             assert!(dec.decode(&mut data).unwrap());
             assert_eq!(data.len(), input.len() * 4);
 
-            if prefixed_cap == 0 {
-                prefixed_cap = dec.decode_input_scratch.capacity();
+            if pcm_cap == 0 {
                 pcm_cap = dec.pcm_scratch.capacity();
                 out_cap = data.capacity();
-                assert!(prefixed_cap >= header.payload.len() + payload.len());
                 assert!(pcm_cap > 0);
                 assert!(out_cap >= data.len());
             } else {
-                assert_eq!(
-                    dec.decode_input_scratch.capacity(),
-                    prefixed_cap,
-                    "prefixed input scratch capacity should remain stable"
-                );
                 assert_eq!(
                     dec.pcm_scratch.capacity(),
                     pcm_cap,
@@ -620,6 +979,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn decode_nonprefixed_small_chunks_coalesce_until_decodable() {
+        let header = CodecHeader {
+            codec: "flac".into(),
+            payload: flac_header_48000_32_2(),
+        };
+        let mut dec = create(&header).unwrap();
+        let input: Vec<i32> = (0..256).map(|i| i - 128).collect();
+        let payload = encode_flac_frames(48_000, 2, 32, &input);
+
+        let mut decoded = false;
+        for slice in payload.chunks(8) {
+            let mut chunk = slice.to_vec();
+            let ok = dec.decode(&mut chunk).unwrap();
+            if ok {
+                decoded = true;
+                assert_eq!(chunk.len(), input.len() * 4);
+                break;
+            }
+        }
+
+        assert!(decoded, "expected coalesced small chunks to decode");
     }
 
     #[test]
@@ -655,5 +1038,48 @@ mod tests {
         let after_out = bytes_to_f32(&after);
         assert_eq!(after_out.len(), input.len());
         assert!((after_out[0] - 1.0).abs() < 1e-6);
+    }
+
+    #[cfg(feature = "flac-rusty-decode")]
+    #[test]
+    fn rusty_backend_decodes_prefixed_stream() {
+        let header = CodecHeader {
+            codec: "flac".into(),
+            payload: flac_header_48000_32_2(),
+        };
+        let mut dec = create_rusty(&header).unwrap();
+        let input = [123_i32, -456, 789, -1011];
+        let mut data = header.payload.clone();
+        data.extend_from_slice(&encode_flac_frames(48_000, 2, 32, &input));
+
+        assert!(dec.decode(&mut data).unwrap());
+        let output = bytes_to_f32(&data);
+        assert_eq!(output.len(), input.len());
+        assert!((output[0] - (input[0] as f32 / i32::MAX as f32)).abs() < 1e-6);
+    }
+
+    #[cfg(feature = "flac-rusty-decode")]
+    #[test]
+    fn rusty_backend_coalesces_small_nonprefixed_chunks() {
+        let header = CodecHeader {
+            codec: "flac".into(),
+            payload: flac_header_48000_32_2(),
+        };
+        let mut dec = create_rusty(&header).unwrap();
+        let input: Vec<i32> = (0..256).map(|i| i - 128).collect();
+        let payload = encode_flac_frames(48_000, 2, 32, &input);
+
+        let mut decoded = false;
+        for slice in payload.chunks(8) {
+            let mut chunk = slice.to_vec();
+            let ok = dec.decode(&mut chunk).unwrap();
+            if ok {
+                decoded = true;
+                assert_eq!(chunk.len(), input.len() * 4);
+                break;
+            }
+        }
+
+        assert!(decoded, "expected coalesced small chunks to decode");
     }
 }

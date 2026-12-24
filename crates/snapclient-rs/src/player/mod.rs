@@ -265,7 +265,7 @@ fn run_cpal(
         }
         #[cfg(not(feature = "adaptive-resampling"))]
         {
-        PlaybackResampler::new(format, device_format, encoding)?
+            PlaybackResampler::new(format, device_format, encoding)?
         }
     } else {
         None
@@ -473,6 +473,11 @@ fn run_alsa(
     let mut output_i32 = Vec::new();
     let mut output_i16 = Vec::new();
     let mut pcm_buf: Vec<u8> = Vec::new();
+    let io = match output_format {
+        AlsaPlaybackFormat::Float32 => AlsaIo::Float32(pcm.io_f32()?),
+        AlsaPlaybackFormat::S32Le => AlsaIo::S32Le(pcm.io_i32()?),
+        AlsaPlaybackFormat::S16Le => AlsaIo::S16Le(pcm.io_i16()?),
+    };
 
     run_output(
         &stop,
@@ -577,22 +582,19 @@ fn run_alsa(
 
                 apply_software_volume(&mut output, volume.gain());
 
-                match output_format {
-                    AlsaPlaybackFormat::Float32 => {
-                        let io = pcm.io_f32()?;
-                        write_alsa_frames(&pcm, &io, &output, device_channels)?;
+                match &io {
+                    AlsaIo::Float32(io) => {
+                        write_alsa_frames(&pcm, io, &output, device_channels)?;
                     }
-                    AlsaPlaybackFormat::S32Le => {
+                    AlsaIo::S32Le(io) => {
                         output_i32.resize(output.len(), 0);
                         convert_f32_to_i32_le(&output, &mut output_i32);
-                        let io = pcm.io_i32()?;
-                        write_alsa_frames(&pcm, &io, &output_i32, device_channels)?;
+                        write_alsa_frames(&pcm, io, &output_i32, device_channels)?;
                     }
-                    AlsaPlaybackFormat::S16Le => {
+                    AlsaIo::S16Le(io) => {
                         output_i16.resize(output.len(), 0);
                         convert_f32_to_i16_le(&output, &mut output_i16);
-                        let io = pcm.io_i16()?;
-                        write_alsa_frames(&pcm, &io, &output_i16, device_channels)?;
+                        write_alsa_frames(&pcm, io, &output_i16, device_channels)?;
                     }
                 }
                 #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
@@ -621,6 +623,13 @@ fn run_alsa(
             s.format() == format && s.encoding() == encoding
         },
     )
+}
+
+#[cfg(all(target_os = "linux", feature = "alsa-backend"))]
+enum AlsaIo<'a> {
+    Float32(alsa::pcm::IO<'a, f32>),
+    S32Le(alsa::pcm::IO<'a, i32>),
+    S16Le(alsa::pcm::IO<'a, i16>),
 }
 
 #[cfg(any(test, all(target_os = "linux", feature = "alsa-backend")))]
@@ -654,7 +663,9 @@ impl AlsaPlaybackFormat {
 }
 
 #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
-fn negotiate_alsa_output_format(hwp: &alsa::pcm::HwParams<'_>) -> anyhow::Result<AlsaPlaybackFormat> {
+fn negotiate_alsa_output_format(
+    hwp: &alsa::pcm::HwParams<'_>,
+) -> anyhow::Result<AlsaPlaybackFormat> {
     for candidate in AlsaPlaybackFormat::ORDERED_FALLBACKS {
         if hwp.test_format(candidate.alsa_format()).is_ok() {
             hwp.set_format(candidate.alsa_format())?;
@@ -878,8 +889,10 @@ impl AdaptivePlaybackResampler {
                     / (i128::from(in_rate) * i128::from(out_rate)))
                     as i64;
                 let input_frames = self.inner.input_frames() as u32;
-                self.block
-                    .resize(input_frames as usize * usize::from(self.input.frame_size()), 0);
+                self.block.resize(
+                    input_frames as usize * usize::from(self.input.frame_size()),
+                    0,
+                );
                 read_input(&mut self.block, input_frames, offset_usec);
                 self.inner.process(&mut self.block)?;
                 self.offset = 0;
@@ -969,64 +982,55 @@ fn write_samples_to_output(
         ((sample as f64) / (positive_max as f64)).clamp(-1.0, 1.0) as f32
     }
 
-    output.fill(0.0);
-    match encoding {
+    let written = match encoding {
         SampleEncoding::Float32 => {
-            for (i, chunk) in samples
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .take(output.len())
-                .enumerate()
-            {
-                output[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let mut written = 0usize;
+            for (dst, chunk) in output.iter_mut().zip(samples.as_chunks::<4>().0.iter()) {
+                *dst = f32::from_le_bytes(*chunk);
+                written += 1;
             }
+            written
         }
         SampleEncoding::PcmInt => match format.bits() {
             16 => {
-                for (i, chunk) in samples
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .take(output.len())
-                    .enumerate()
-                {
-                    output[i] = normalize_signed(
+                let mut written = 0usize;
+                for (dst, chunk) in output.iter_mut().zip(samples.as_chunks::<2>().0.iter()) {
+                    *dst = normalize_signed(
                         i16::from_le_bytes([chunk[0], chunk[1]]) as i32,
                         i16::MAX as i32,
                     );
+                    written += 1;
                 }
+                written
             }
             24 => {
-                for (i, chunk) in samples
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .take(output.len())
-                    .enumerate()
-                {
-                    output[i] = normalize_signed(
+                let mut written = 0usize;
+                for (dst, chunk) in output.iter_mut().zip(samples.as_chunks::<4>().0.iter()) {
+                    *dst = normalize_signed(
                         pcm24_from_padded_le_bytes(*chunk),
                         snapcast_proto::PCM_24BIT_MAX as i32,
                     );
+                    written += 1;
                 }
+                written
             }
             32 => {
-                for (i, chunk) in samples
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .take(output.len())
-                    .enumerate()
-                {
-                    output[i] = normalize_signed(
-                        i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
-                        i32::MAX,
-                    );
+                let mut written = 0usize;
+                for (dst, chunk) in output.iter_mut().zip(samples.as_chunks::<4>().0.iter()) {
+                    *dst = normalize_signed(i32::from_le_bytes(*chunk), i32::MAX);
+                    written += 1;
                 }
+                written
             }
-            _ => output.fill(0.0),
+            _ => {
+                output.fill(0.0);
+                return;
+            }
         },
+    };
+
+    if written < output.len() {
+        output[written..].fill(0.0);
     }
 }
 
@@ -1225,7 +1229,10 @@ mod tests {
 
         let mut out_i16 = [0i16; 7];
         convert_f32_to_i16_le(&input, &mut out_i16);
-        assert_eq!(out_i16, [i16::MIN, i16::MIN, -16_384, 0, 16_384, i16::MAX, i16::MAX]);
+        assert_eq!(
+            out_i16,
+            [i16::MIN, i16::MIN, -16_384, 0, 16_384, i16::MAX, i16::MAX]
+        );
     }
 
     #[test]
@@ -1252,6 +1259,15 @@ mod tests {
         write_samples_to_output(&mut out, &input, fmt, SampleEncoding::PcmInt);
         assert!((out[0] - 1.0).abs() < 1e-6);
         assert!((out[1] + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn short_input_zero_fills_remaining_output() {
+        let fmt = snapcast_proto::SampleFormat::new(48_000, 16, 2);
+        let input: Vec<u8> = [i16::MAX].into_iter().flat_map(i16::to_le_bytes).collect();
+        let mut out = [0.25, 0.5];
+        write_samples_to_output(&mut out, &input, fmt, SampleEncoding::PcmInt);
+        assert_eq!(out, [1.0, 0.0]);
     }
 
     #[test]

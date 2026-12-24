@@ -22,8 +22,8 @@ use snapcast_proto::message::codec_header::CodecHeader;
 
 fn arb_len() -> impl Strategy<Value = usize> {
     let boundaries = prop::sample::select(vec![
-        0usize, 1, 3, 4, 7, 8, 11, 12, 15, 16, 18, 19, 26, 27, 28, 33, 34, 41, 42, 255, 256,
-        1023, 1024, 2047,
+        0usize, 1, 3, 4, 7, 8, 11, 12, 15, 16, 18, 19, 26, 27, 28, 33, 34, 41, 42, 255, 256, 1023,
+        1024, 2047,
     ]);
     prop_oneof![
         6 => 0..=256usize,

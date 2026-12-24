@@ -277,7 +277,9 @@ fn list_devices(player: &str) -> anyhow::Result<()> {
 
 fn player_backend_for_listing(player: &str) -> &str {
     let player = player.trim();
-    let name = player.split_once(':').map_or(player, |(name, _)| name.trim());
+    let name = player
+        .split_once(':')
+        .map_or(player, |(name, _)| name.trim());
     if name.eq_ignore_ascii_case("cpal") {
         "cpal"
     } else if name.eq_ignore_ascii_case("alsa") {

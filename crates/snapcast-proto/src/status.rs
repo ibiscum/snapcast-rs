@@ -3,8 +3,8 @@
 //! Shared between the embedded server (serialize) and the process backend
 //! talking to C++ snapserver (deserialize). Also used by embedders like SnapDog.
 
-use std::collections::HashMap;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use serde::de::Deserializer;
 use serde::ser::Serializer;
