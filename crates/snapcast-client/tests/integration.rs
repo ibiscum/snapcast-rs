@@ -4,8 +4,8 @@
 //! Run with: cargo test --test integration -- --ignored
 
 use std::process::{Child, Command};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::time::Duration;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::{net::TcpStream, path::PathBuf};
 
 use snapcast_client::connection::TcpConnection;
@@ -29,7 +29,10 @@ impl SnapserverGuard {
         let unique = format!(
             "{}_{}",
             std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_nanos()
         );
         let fifo_path = std::env::temp_dir().join(format!("snapcast_rs_test_fifo_{unique}"));
         let config_path = std::env::temp_dir().join(format!("snapcast_rs_test_conf_{unique}.conf"));
@@ -99,7 +102,9 @@ fn make_hello(id_suffix: &str) -> Hello {
     }
 }
 
-async fn recv_with_timeout(conn: &mut TcpConnection) -> snapcast_proto::message::factory::TypedMessage {
+async fn recv_with_timeout(
+    conn: &mut TcpConnection,
+) -> snapcast_proto::message::factory::TypedMessage {
     tokio::time::timeout(RECV_TIMEOUT, conn.recv())
         .await
         .expect("timeout")

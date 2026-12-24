@@ -635,7 +635,9 @@ fn read_next_impl(
         if n == 0 {
             break;
         }
-        ts.get_or_insert_with(|| chunk.start_usec() + consumed_frames as i64 * 1_000_000 / sample_rate);
+        ts.get_or_insert_with(|| {
+            chunk.start_usec() + consumed_frames as i64 * 1_000_000 / sample_rate
+        });
         read += n;
     }
     output[read as usize * frame_size..].fill(0);

@@ -3,8 +3,8 @@
 //! Sent by the client when connecting to the server. Contains client
 //! identification and optional authentication info as a JSON payload.
 
-use std::io::{self, Read, Write};
 use std::borrow::Cow;
+use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize};
 

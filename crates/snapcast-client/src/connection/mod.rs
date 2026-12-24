@@ -54,17 +54,17 @@ impl FrameReader {
             if self.payload_buf.len() < len {
                 self.payload_buf.resize(len, 0);
             }
-            self.payload = Some(IncomingPayload {
-                base,
-                len,
-                read: 0,
-            });
+            self.payload = Some(IncomingPayload { base, len, read: 0 });
         }
 
         let payload = self.payload.as_mut().expect("header has been read");
-        read_remaining(reader, &mut self.payload_buf[..payload.len], &mut payload.read)
-            .await
-            .context("reading payload")?;
+        read_remaining(
+            reader,
+            &mut self.payload_buf[..payload.len],
+            &mut payload.read,
+        )
+        .await
+        .context("reading payload")?;
         let payload = self.payload.take().expect("payload has been read");
         factory::deserialize(payload.base, &self.payload_buf[..payload.len])
             .context("deserializing frame")

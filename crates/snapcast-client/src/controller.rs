@@ -309,7 +309,11 @@ impl Controller {
                     let mut data = wc.payload;
                     if dec.decode(&mut data)? {
                         let samples_for_audio_tx = if self.audio_tx.capacity() > 0 {
-                            Some(samples_to_f32(&data, self.sample_format, self.sample_encoding)?)
+                            Some(samples_to_f32(
+                                &data,
+                                self.sample_format,
+                                self.sample_encoding,
+                            )?)
                         } else {
                             tracing::warn!("dropping decoded audio frame: audio channel is full");
                             None
@@ -399,7 +403,16 @@ impl Controller {
         let mut dec: Box<dyn Decoder> = match header.codec.as_str() {
             "pcm" => Box::new(PcmDecoder::new()),
             "null" => Box::new(NullDecoder::new()),
-            "flac" => Box::new(decoder::flac::create(header)?),
+            "flac" => {
+                #[cfg(feature = "flac-rusty-decode")]
+                {
+                    Box::new(decoder::flac::create_rusty(header)?)
+                }
+                #[cfg(not(feature = "flac-rusty-decode"))]
+                {
+                    Box::new(decoder::flac::create(header)?)
+                }
+            }
             "ogg" => Box::new(decoder::vorbis::create(header)?),
             "opus" => Box::new(decoder::opus::create(header)?),
             #[cfg(all(feature = "f32lz4", feature = "encryption"))]

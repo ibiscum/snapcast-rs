@@ -153,11 +153,7 @@ impl Decoder for VorbisDecoder {
         decoded.copy_to_slice_interleaved(&mut self.sample_scratch);
 
         data.resize(sample_count * 4, 0);
-        for (sample, out_chunk) in self
-            .sample_scratch
-            .iter()
-            .zip(data.chunks_exact_mut(4))
-        {
+        for (sample, out_chunk) in self.sample_scratch.iter().zip(data.chunks_exact_mut(4)) {
             out_chunk.copy_from_slice(&sample.to_le_bytes());
         }
         Ok(true)
@@ -176,7 +172,9 @@ pub fn create(header: &CodecHeader) -> Result<VorbisDecoder> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use symphonia::core::audio::{AudioBuffer, AudioMut, AudioSpec, Channels, GenericAudioBufferRef};
+    use symphonia::core::audio::{
+        AudioBuffer, AudioMut, AudioSpec, Channels, GenericAudioBufferRef,
+    };
     use symphonia::core::codecs::audio::FinalizeResult;
     use symphonia::core::codecs::{CodecInfo, audio::AudioCodecParameters, audio::AudioDecoder};
     use symphonia::core::errors::{Error as SymphoniaError, Result as SymphoniaResult};

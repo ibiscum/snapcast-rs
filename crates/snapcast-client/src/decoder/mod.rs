@@ -58,8 +58,7 @@ fn parse_riff_header(payload: &[u8]) -> Result<SampleFormat> {
     // Walk chunks until we find "fmt " and "data"
     while let Some(chunk_header) = payload[pos..].split_first_chunk::<8>() {
         let chunk_id = &chunk_header.0[..4];
-        let chunk_size =
-            u32::from_le_bytes(chunk_header.0[4..8].try_into().unwrap()) as usize;
+        let chunk_size = u32::from_le_bytes(chunk_header.0[4..8].try_into().unwrap()) as usize;
         pos += 8;
         let chunk_end = pos
             .checked_add(chunk_size)
