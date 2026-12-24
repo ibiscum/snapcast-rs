@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.19.0-ibiscum.2]
+
 ### Performance Improvements
 
 * **snapclient-rs:** reduce ALSA playback hot-loop overhead by acquiring typed ALSA I/O handles once per stream start and reusing them across period writes instead of calling `io_f32`/`io_i32`/`io_i16` every iteration
