@@ -1,8 +1,8 @@
 //! ChaCha20-Poly1305 decryption for audio chunks.
 
-use chacha20poly1305::aead::{AeadInOut, KeyInit};
 #[cfg(test)]
 use chacha20poly1305::aead::Aead;
+use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce, Tag};
 #[cfg(test)]
 use snapcast_proto::f32lz4::CRYPTO_KEY_LEN;
@@ -149,7 +149,10 @@ mod tests {
             CRYPTO_NONCE_LEN,
             CRYPTO_NONCE_LEN + CRYPTO_TAG_LEN - 1,
         ] {
-            assert!(dec.decrypt(&input[..len]).is_err(), "length {len} should be rejected");
+            assert!(
+                dec.decrypt(&input[..len]).is_err(),
+                "length {len} should be rejected"
+            );
         }
     }
 

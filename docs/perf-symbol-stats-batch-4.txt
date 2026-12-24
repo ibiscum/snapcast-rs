@@ -1,0 +1,28 @@
+Files:
+  - perf-profiling-26.data
+  - perf-profiling-27.data
+  - perf-profiling-28.data
+  - perf-profiling-29.data
+  - perf-profiling-30.data
+
+symbol-regex                                  mean%  median%     min%     max%
+------------------------------------------ -------- -------- -------- --------
+flac_codec::decode::read_subframe             6.768    6.850    5.740    7.290
+flac_codec::decode::read_residuals            9.536    9.490    8.620   10.560
+FlacByteReader.*::read|FlacByteReader.*Read>::read    7.558    7.510    6.640    8.620
+FlacDecoder.*::decode|FlacDecoder.*Decoder>::decode    0.484    0.440    0.220    0.880
+snapclient_rs::player::write_samples_to_output    0.000    0.000    0.000    0.000
+get_player_chunk_or_silence|snapcast_client::stream::Stream::get_player_chunk_or_silence    0.306    0.430    0.000    0.440
+memcpy                                        0.526    0.440    0.430    0.660
+malloc|calloc|cfree                           0.568    0.440    0.220    1.080
+
+Per-file sums (percent):
+pattern	perf-profiling-26.data	perf-profiling-27.data	perf-profiling-28.data	perf-profiling-29.data	perf-profiling-30.data
+flac_codec::decode::read_subframe	6.850	7.290	6.840	7.120	5.740
+flac_codec::decode::read_residuals	9.960	8.620	9.050	10.560	9.490
+FlacByteReader.*::read|FlacByteReader.*Read>::read	6.640	7.740	7.280	8.620	7.510
+FlacDecoder.*::decode|FlacDecoder.*Decoder>::decode	0.220	0.660	0.440	0.220	0.880
+snapclient_rs::player::write_samples_to_output	0.000	0.000	0.000	0.000	0.000
+get_player_chunk_or_silence|snapcast_client::stream::Stream::get_player_chunk_or_silence	0.440	0.220	0.000	0.430	0.440
+memcpy	0.440	0.660	0.440	0.430	0.660
+malloc|calloc|cfree	0.220	0.660	0.440	1.080	0.440

@@ -695,8 +695,7 @@ mod tests {
             ("NoNe", MixerMode::None, ""),
         ];
         for (mixer, mode, parameter) in cases {
-            let cli =
-                Cli::parse_from(["snapclient-rs", "--mixer", mixer, "tcp://localhost:1704"]);
+            let cli = Cli::parse_from(["snapclient-rs", "--mixer", mixer, "tcp://localhost:1704"]);
             let settings = cli.into_settings().unwrap();
             assert_eq!(settings.player.mixer.mode, mode, "{mixer}");
             assert_eq!(settings.player.mixer.parameter, parameter, "{mixer}");

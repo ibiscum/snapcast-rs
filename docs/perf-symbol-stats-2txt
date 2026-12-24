@@ -1,0 +1,20 @@
+Files:
+  - perf-profiling-6.data
+  - perf-profiling-7.data
+  - perf-profiling-8.data
+  - perf-profiling-9.data
+  - perf-profiling-10.data
+
+symbol-regex                                  mean%  median%     min%     max%
+------------------------------------------ -------- -------- -------- --------
+memcpy                                        1.056    1.220    0.680    1.290
+ioctl                                         1.018    0.920    0.650    1.560
+snapclient_rs::player::run_output             5.902    5.980    4.540    6.950
+FlacDecoder.*::decode                         0.656    0.680    0.330    1.040
+
+Per-file sums (percent):
+pattern	perf-profiling-6.data	perf-profiling-7.data	perf-profiling-8.data	perf-profiling-9.data	perf-profiling-10.data
+memcpy	0.820	1.290	1.270	1.220	0.680
+ioctl	0.820	0.650	0.920	1.560	1.140
+snapclient_rs::player::run_output	6.950	6.150	5.980	5.890	4.540
+FlacDecoder.*::decode	0.470	0.760	1.040	0.330	0.680

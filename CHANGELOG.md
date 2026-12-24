@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Performance Improvements
+
+* **snapclient-rs:** reduce ALSA playback hot-loop overhead by acquiring typed ALSA I/O handles once per stream start and reusing them across period writes instead of calling `io_f32`/`io_i32`/`io_i16` every iteration
+* **snapcast-client/snapclient-rs:** reduce FLAC/copy-path overhead by removing per-chunk header+frame concatenation in FLAC decode (stream header and chunk are now read without building a temporary merged buffer), and avoid unconditional full-buffer zeroing in sample conversion by zero-filling only unwritten output tail
+* **snapcast-client:** improve FLAC decode hot-path throughput by caching per-stream conversion parameters (bytes/sample + scale), pre-reserving decode scratch from STREAMINFO max-block-size hints, and reserving output capacity from decoded PCM length before f32 conversion
+* **snapcast-client:** coalesce tiny non-prefixed FLAC chunks after initial decode failures by buffering and retrying decode on accumulated frame bytes, reducing repeated parser-entry overhead on small-chunk cadence while preserving existing decode-failure behavior for input buffers
+* **snapcast-client:** add a feature-gated alternative FLAC decode backend (`snapcast-client/flac-rusty-decode`) using a persistent `rusty_flac::FrameDecoder` state for chunked frame decoding, enabling backend A/B profiling without changing default behavior
+
+### Documentation
+
+* **profiling:** add a reusable Perl helper script (`scripts/perf-symbol-stats.pl`) to aggregate mean/median/min/max symbol percentages across multiple `perf record` captures, and document usage in the profiling runbook
+* **profiling:** add an expanded FLAC-internal symbol-tracking command (`read_subframe`/`read_residuals`/`FlacByteReader::read` plus copy/allocation symbols) to the profiling runbook for next-pass median comparisons
+* **profiling:** document concrete interpretation and priority recommendations from `perf-symbol-stats-3.txt` (runs 6..10), highlighting FLAC internal decode as the dominant hotspot class and `write_samples_to_output` as currently low priority
+* **profiling:** document a canonical stable-regex 5+5 comparison command and companion `perf stat -r 5` command (absolute counters) for consistent future before/after profiling batches
+* **profiling:** adjust runbook conclusion to reflect recent 5-run results: FLAC internals remain dominant, copy/allocation trends improved, and canonical symbol medians should be paired with `perf stat -r 5` absolute counters
+* **profiling:** add recommendations from the first canonical batch (`perf-symbol-stats-batch-1.log` + `perf-stat-batch.txt`): keep FLAC internals as primary target, treat copy/allocation as secondary, and gate changes on both symbol medians and absolute `perf stat -r 5` counters
+* **profiling:** add a concrete low-risk FLAC proposal to the runbook (coalesce tiny non-prefixed frame chunks before decode) with validation criteria tied to canonical symbol medians and `perf stat -r 5`
+* **profiling:** consolidate the runbook around successful, retained FLAC/ALSA improvements and explicitly de-prioritize the unsuccessful threshold-gated FLAC buffering proposal
+
 ## [0.19.0-ibiscum.1]
 
 ### Bug Fixes

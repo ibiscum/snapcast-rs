@@ -353,7 +353,12 @@ mod tests {
     #[test]
     fn deserialize_rejects_header_payload_size_mismatch() {
         let payload = [0x00, 0x00, 0x00, 0x00, 0xDC, 0x05, 0x00, 0x00];
-        for declared in [0u32, 1, (payload.len() as u32).saturating_sub(1), payload.len() as u32 + 1] {
+        for declared in [
+            0u32,
+            1,
+            (payload.len() as u32).saturating_sub(1),
+            payload.len() as u32 + 1,
+        ] {
             if declared == payload.len() as u32 {
                 continue;
             }
