@@ -1,0 +1,30 @@
+Files:
+  - perf-profiling-batch7-off-1.data
+  - perf-profiling-batch7-off-2.data
+  - perf-profiling-batch7-off-3.data
+  - perf-profiling-batch7-off-4.data
+  - perf-profiling-batch7-off-5.data
+
+symbol-regex                                  mean%  median%     min%     max%
+------------------------------------------ -------- -------- -------- --------
+flac_codec::decode::read_subframe|rusty_flac::decode::read_subframe    5.352    5.400    3.990    6.550
+flac_codec::decode::read_residuals|rusty_flac::decode::read_residuals    8.776    9.090    7.640    9.740
+FlacByteReader.*::read|FlacByteReader.*Read>::read|rusty_flac::bitio::BitReader.*::read    6.472    6.600    4.590    7.820
+FlacDecoder.*::decode|FlacDecoder.*Decoder>::decode|rusty_flac::decode::FrameDecoder::decode_frame_interleaved|rusty_flac::decode::FrameDecoder::decode_coded    0.274    0.330    0.000    0.440
+rusty_flac::decode::decorrelate|flac_codec::decode::read_subframe    5.352    5.400    3.990    6.550
+snapclient_rs::player::write_samples_to_output    0.038    0.000    0.000    0.190
+get_player_chunk_or_silence|snapcast_client::stream::Stream::get_player_chunk_or_silence    0.242    0.230    0.000    0.440
+memcpy                                        0.860    0.830    0.370    1.330
+malloc|calloc|cfree                           0.682    0.690    0.220    1.110
+
+Per-file sums (percent):
+pattern	perf-profiling-batch7-off-1.data	perf-profiling-batch7-off-2.data	perf-profiling-batch7-off-3.data	perf-profiling-batch7-off-4.data	perf-profiling-batch7-off-5.data
+flac_codec::decode::read_subframe|rusty_flac::decode::read_subframe	3.990	4.370	6.450	5.400	6.550
+flac_codec::decode::read_residuals|rusty_flac::decode::read_residuals	9.090	8.280	9.740	9.130	7.640
+FlacByteReader.*::read|FlacByteReader.*Read>::read|rusty_flac::bitio::BitReader.*::read	5.760	7.590	6.600	7.820	4.590
+FlacDecoder.*::decode|FlacDecoder.*Decoder>::decode|rusty_flac::decode::FrameDecoder::decode_frame_interleaved|rusty_flac::decode::FrameDecoder::decode_coded	0.000	0.230	0.330	0.370	0.440
+rusty_flac::decode::decorrelate|flac_codec::decode::read_subframe	3.990	4.370	6.450	5.400	6.550
+snapclient_rs::player::write_samples_to_output	0.000	0.000	0.000	0.190	0.000
+get_player_chunk_or_silence|snapcast_client::stream::Stream::get_player_chunk_or_silence	0.440	0.230	0.170	0.370	0.000
+memcpy	1.330	0.460	0.830	0.370	1.310
+malloc|calloc|cfree	1.110	0.690	0.830	0.560	0.220

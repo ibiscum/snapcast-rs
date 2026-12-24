@@ -571,6 +571,111 @@ sudo -A taskset -c 2 perf stat -r 5 \
   2>&1 | tee docs/perf-stat-batch-6-on.txt
 ```
 
+#### Batch 6 findings and recommendation (`OFF` vs `ON`)
+
+From `docs/perf-stat-batch-6-off.txt` vs `docs/perf-stat-batch-6-on.txt`:
+
+- `task-clock`: `734.55 ms` -> `456.33 ms` (`-37.9%`)
+- `cycles`: `1,223,640,061` -> `722,309,705` (`-41.0%`)
+- `instructions`: `1,327,528,555` -> `467,222,931` (`-64.8%`)
+- `branches`: `203,955,575` -> `72,209,404` (`-64.6%`)
+
+Interpretation:
+
+- On this workload, `snapcast-client/flac-rusty-decode` (`ON`) is a clear absolute-counter win over the default `flac-codec` path (`OFF`).
+- Prior canonical symbol regexes were biased to `flac_codec::*`; with backend `ON`, those symbols naturally drop to zero and should not be interpreted as regressions.
+
+Recommendation:
+
+1. Prefer `ON` as the working FLAC backend for follow-up optimization on this setup.
+2. Keep absolute counters (`task-clock`, `cycles`) as the merge gate.
+3. Use a backend-neutral symbol regex set (covering both `flac_codec` and `rusty_flac`) for batch 7 hotspot attribution.
+
+#### Batch 7 paired OFF/ON commands (backend-neutral symbols)
+
+```bash
+# ---------- batch 7 OFF (default flac-codec backend) ----------
+RUSTFLAGS="-C force-frame-pointers=yes" cargo build -j 1 -p snapclient-rs --profile profiling --features "alsa-backend,adaptive-resampling"
+
+for i in 1 2 3 4 5; do
+  sudo taskset -c 2 perf record --no-buildid-mmap -e cpu-clock:u --call-graph dwarf,16384 -F 997 -g \
+    -o perf-profiling-batch7-off-$i.data -- \
+    timeout 30s target/profiling/snapclient-rs \
+      --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
+      --logsink null tcp://192.168.8.100:1704
+done
+
+perl scripts/perf-symbol-stats.pl \
+  --symbol 'flac_codec::decode::read_subframe|rusty_flac::decode::read_subframe' \
+  --symbol 'flac_codec::decode::read_residuals|rusty_flac::decode::read_residuals' \
+  --symbol 'FlacByteReader.*::read|FlacByteReader.*Read>::read|rusty_flac::bitio::BitReader.*::read' \
+  --symbol 'FlacDecoder.*::decode|FlacDecoder.*Decoder>::decode|rusty_flac::decode::FrameDecoder::decode_frame_interleaved|rusty_flac::decode::FrameDecoder::decode_coded' \
+  --symbol 'rusty_flac::decode::decorrelate|flac_codec::decode::read_subframe' \
+  --symbol 'snapclient_rs::player::write_samples_to_output' \
+  --symbol 'get_player_chunk_or_silence|snapcast_client::stream::Stream::get_player_chunk_or_silence' \
+  --symbol 'memcpy' \
+  --symbol 'malloc|calloc|cfree' \
+  perf-profiling-batch7-off-{1..5}.data | tee docs/perf-symbol-stats-batch-7-off.txt
+
+sudo taskset -c 2 perf stat -r 5 \
+  -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
+  -- timeout 30s target/profiling/snapclient-rs \
+  --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
+  --logsink null tcp://192.168.8.100:1704 \
+  2>&1 | tee docs/perf-stat-batch-7-off.txt
+```
+
+```bash
+# ---------- batch 7 ON (rusty_flac backend) ----------
+RUSTFLAGS="-C force-frame-pointers=yes" cargo build -j 1 -p snapclient-rs --profile profiling --features "alsa-backend,adaptive-resampling,snapcast-client/flac-rusty-decode"
+
+for i in 1 2 3 4 5; do
+  sudo taskset -c 2 perf record --no-buildid-mmap -e cpu-clock:u --call-graph dwarf,16384 -F 997 -g \
+    -o perf-profiling-batch7-on-$i.data -- \
+    timeout 30s target/profiling/snapclient-rs \
+      --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
+      --logsink null tcp://192.168.8.100:1704
+done
+
+perl scripts/perf-symbol-stats.pl \
+  --symbol 'flac_codec::decode::read_subframe|rusty_flac::decode::read_subframe' \
+  --symbol 'flac_codec::decode::read_residuals|rusty_flac::decode::read_residuals' \
+  --symbol 'FlacByteReader.*::read|FlacByteReader.*Read>::read|rusty_flac::bitio::BitReader.*::read' \
+  --symbol 'FlacDecoder.*::decode|FlacDecoder.*Decoder>::decode|rusty_flac::decode::FrameDecoder::decode_frame_interleaved|rusty_flac::decode::FrameDecoder::decode_coded' \
+  --symbol 'rusty_flac::decode::decorrelate|flac_codec::decode::read_subframe' \
+  --symbol 'snapclient_rs::player::write_samples_to_output' \
+  --symbol 'get_player_chunk_or_silence|snapcast_client::stream::Stream::get_player_chunk_or_silence' \
+  --symbol 'memcpy' \
+  --symbol 'malloc|calloc|cfree' \
+  perf-profiling-batch7-on-{1..5}.data | tee docs/perf-symbol-stats-batch-7-on.txt
+
+sudo taskset -c 2 perf stat -r 5 \
+  -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
+  -- timeout 30s target/profiling/snapclient-rs \
+  --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
+  --logsink null tcp://192.168.8.100:1704 \
+  2>&1 | tee docs/perf-stat-batch-7-on.txt
+```
+
+#### Batch 7 results and recommendation (`OFF` vs `ON`)
+
+From `docs/perf-stat-batch-7-off.txt` vs `docs/perf-stat-batch-7-on.txt`:
+
+- `task-clock`: `613.40 ms` -> `395.39 ms` (`-35.5%`)
+- `cycles`: `1,005,593,852` -> `620,316,289` (`-38.3%`)
+- `instructions`: `1,344,322,191` -> `486,168,843` (`-63.8%`)
+- `branches`: `208,614,474` -> `77,087,176` (`-63.1%`)
+
+Symbol-set interpretation (`docs/perf-symbol-stats-batch-7-{off,on}.txt`):
+
+- `OFF` remains dominated by FLAC parser internals (`read_residuals`, `read_subframe`, byte-reader path).
+- `ON` shifts hotspot share into the backend decode wrapper bucket while reducing copy/allocation medians (`memcpy`, `malloc|calloc|cfree`) on this workload.
+
+Recommendation:
+
+1. Keep `ON` (`snapcast-client/flac-rusty-decode`) as the preferred backend for this setup.
+2. Continue gating changes primarily on absolute counters (`task-clock`, `cycles`) with symbol medians as secondary attribution.
+
 
 ## 6) Focused crate-level test profiling
 
