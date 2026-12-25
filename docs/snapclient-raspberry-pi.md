@@ -56,7 +56,7 @@ RUSTFLAGS="-C target-cpu=cortex-a72 -C target-feature=+crc,+crypto" \
 Raspberry Pi 3 Model B Plus Rev 1.3 explicit variant:
 
 ```bash
-RUSTFLAGS="-C target-cpu=cortex-a53 -C opt-level=3 -C -C panic=abort" \
+RUSTFLAGS="-C target-cpu=cortex-a53 -C opt-level=3 -C panic=abort" \
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
     CARGO_PROFILE_RELEASE_LTO=thin \
     cargo build -j 1 -p snapclient-rs --release --no-default-features --features "mdns,f32lz4,resampler,adaptive-resampling,alsa-backend,flac-rusty-decode"
