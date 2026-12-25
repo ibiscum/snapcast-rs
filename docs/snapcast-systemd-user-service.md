@@ -1,6 +1,6 @@
 # systemd recommendations for snapserver-rs + snapclient-rs
 
-This guide provides production-oriented systemd recommendations for both:
+This guide provides systemd recommendations for both:
 
 - `snapserver-rs` (system service)
 - `snapclient-rs` (user service, and an optional system-service variant)
@@ -167,13 +167,14 @@ Recommended pattern: put runtime flags in an environment file and keep the unit 
 Example `/etc/default/snapclient-rs`:
 
 ```bash
-SNAPCLIENT_SERVER_URL="ws://127.0.0.1:1780"
+SNAPCLIENT_SERVER_URL="tcp://127.0.0.1:1704"
 SNAPCLIENT_ARGS="--soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital --logsink system"
 # Optional with encryption feature/build:
 # SNAPCLIENT_ARGS="$SNAPCLIENT_ARGS --encryption-psk=...secret..."
 # Optional explicit ALSA mixer control:
 # SNAPCLIENT_ARGS="$SNAPCLIENT_ARGS --mixer hardware:PCM"
-# WebSocket transport requires a snapclient-rs build with the `websocket` feature.
+# Optional WebSocket transport (requires a snapclient-rs build with the `websocket` feature):
+# SNAPCLIENT_SERVER_URL="ws://127.0.0.1:1780"
 ```
 
 ---
@@ -189,7 +190,7 @@ After=network-online.target pipewire.service pipewire-pulse.service wireplumber.
 [Service]
 Type=simple
 EnvironmentFile=-%h/.config/snapclient-rs/env
-ExecStart=/usr/local/bin/snapclient-rs ${SNAPCLIENT_SERVER_URL:-ws://127.0.0.1:1780} ${SNAPCLIENT_ARGS}
+ExecStart=/usr/local/bin/snapclient-rs ${SNAPCLIENT_SERVER_URL:-tcp://127.0.0.1:1704} ${SNAPCLIENT_ARGS}
 Restart=always
 RestartSec=2
 
@@ -210,7 +211,7 @@ WantedBy=default.target
 User env file example `~/.config/snapclient-rs/env`:
 
 ```bash
-SNAPCLIENT_SERVER_URL=ws://192.168.1.50:1780
+SNAPCLIENT_SERVER_URL=tcp://192.168.1.50:1704
 SNAPCLIENT_ARGS=--soundcard default --latency 60 --mixer hardware
 ```
 
@@ -241,7 +242,7 @@ Type=simple
 User=snapcast
 Group=audio
 EnvironmentFile=-/etc/default/snapclient-rs
-ExecStart=/usr/local/bin/snapclient-rs ${SNAPCLIENT_SERVER_URL:-ws://127.0.0.1:1780} ${SNAPCLIENT_ARGS}
+ExecStart=/usr/local/bin/snapclient-rs ${SNAPCLIENT_SERVER_URL:-tcp://127.0.0.1:1704} ${SNAPCLIENT_ARGS}
 Restart=always
 RestartSec=2
 
@@ -314,7 +315,7 @@ Service-safe fix (recommended):
 ```ini
 RuntimeDirectory=snapcast
 ExecStartPre=/usr/bin/rm -f /run/snapcast/snapfifo
-ExecStartPre=/usr/bin/mkfifo -m 0666 /run/snapcast/snapfifo
+ExecStartPre=/usr/bin/mkfifo -m 0660 /run/snapcast/snapfifo
 ExecStart=/usr/local/bin/snapserver-rs --source pipe:///run/snapcast/snapfifo?name=Music
 ```
 

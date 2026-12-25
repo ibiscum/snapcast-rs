@@ -2,6 +2,10 @@
 
 This matrix is derived from each crate's `[features]` section and shows what each feature enables.
 
+Notes:
+- These are Cargo build-time features, not runtime CLI flags.
+- `snapcast-client/flac-rusty-decode` is a dependency feature of `snapcast-client`. When building `snapclient-rs`, enable it via forwarded feature syntax in the `--features` list (for example: `snapcast-client/flac-rusty-decode`).
+
 ## `snapcast-proto`
 
 | Feature | Enables local features | Enables optional deps | Forwards to other crates |
@@ -17,9 +21,11 @@ This matrix is derived from each crate's `[features]` section and shows what eac
 | `websocket` | — | `tokio-tungstenite`, `futures-util` | — |
 | `tls` | `websocket` | `tokio-rustls`, `rustls`, `rustls-native-certs` | — |
 | `resampler` | — | `rubato`, `audioadapter-buffers`, `rtrb` | — |
+| `adaptive-resampling` | `resampler` | — | — |
 | `f32lz4` | — | `lz4_flex` | — |
 | `encryption` | `f32lz4` | `chacha20poly1305` | `snapcast-proto/encryption` |
 | `custom-protocol` | — | — | `snapcast-proto/custom-protocol` |
+| `flac-rusty-decode` | — | `rusty_flac` | — |
 
 ## `snapcast-server`
 
@@ -47,6 +53,7 @@ This matrix is derived from each crate's `[features]` section and shows what eac
 | `adaptive-resampling` | `resampler` | — | `snapcast-client/adaptive-resampling` |
 | `custom-protocol` | — | — | `snapcast-client/custom-protocol` |
 | `encryption` | — | — | `snapcast-client/encryption` |
+| `alsa-backend` | — | — | — |
 
 ## `snapserver-rs`
 
@@ -69,3 +76,4 @@ This matrix is derived from each crate's `[features]` section and shows what eac
 | `custom-protocol` | — | — | `snapcast-proto/custom-protocol`, `snapcast-client/custom-protocol`, `snapcast-server/custom-protocol` |
 | `encryption` | — | — | `snapcast-client/encryption`, `snapcast-server/encryption` |
 | `flac-rusty` | — | — | `snapcast-server/flac-rusty` |
+| `alsa-backend` | — | — | — |

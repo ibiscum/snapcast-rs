@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.19.0-ibiscum.3]
+
+### Documentation
+
+* **snapcast-client/snapclient-rs/docs:** clarify time-sync completion logs by labeling the value as `monotonic_offset_ms` (instead of ambiguous `diff_ms`) and document that this is a monotonic-clock offset, so large values across hosts can be expected
+* **feature-matrix:** refresh `docs/feature-matrix.md` against current crate feature definitions, adding missing rows for `snapcast-client/adaptive-resampling`, `snapcast-client/flac-rusty-decode`, `snapclient-rs/alsa-backend`, and `snapcast-tests/alsa-backend`
+* **feature-matrix:** document that entries are Cargo build-time features (not runtime CLI options), and clarify that `flac-rusty-decode` must be enabled from `snapclient-rs` as forwarded dependency feature `snapcast-client/flac-rusty-decode`
+* **snapclient-raspberry-pi:** document feature-set build commands for `snapclient-rs` including `mdns`, `f32lz4`, `resampler`, `adaptive-resampling`, `alsa-backend`, and forwarded `snapcast-client/flac-rusty-decode`, with working optimized flags that keep `target-cpu` in `RUSTFLAGS` and set `codegen-units=1` + `lto=thin` via `CARGO_PROFILE_RELEASE_*` env vars (to avoid proc-macro `-C lto` failures), plus an explicit Raspberry Pi 4 Model B (Rev 1.5) variant (`target-cpu=cortex-a72`, `target-feature=+crc,+crypto`)
+* **systemd docs:** resolve transport and permission inconsistencies in `docs/snapcast-systemd-user-service.md` by making TCP (`tcp://...:1704`) the default client service target unless websocket is explicitly enabled, and by standardizing FIFO examples on `mkfifo -m 0660`
+
 ## [0.19.0-ibiscum.2]
 
 ### Performance Improvements

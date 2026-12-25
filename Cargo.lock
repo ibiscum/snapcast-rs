@@ -2603,7 +2603,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "snapcast-client"
-version = "0.19.0-ibiscum.2"
+version = "0.19.0-ibiscum.3"
 dependencies = [
  "anyhow",
  "audioadapter-buffers",
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "snapcast-proto"
-version = "0.19.0-ibiscum.2"
+version = "0.19.0-ibiscum.3"
 dependencies = [
  "byteorder",
  "hkdf",
@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "snapcast-server"
-version = "0.19.0-ibiscum.2"
+version = "0.19.0-ibiscum.3"
 dependencies = [
  "anyhow",
  "audiopus",
@@ -2672,7 +2672,7 @@ dependencies = [
 
 [[package]]
 name = "snapcast-tests"
-version = "0.19.0-ibiscum.2"
+version = "0.19.0-ibiscum.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2684,7 +2684,7 @@ dependencies = [
 
 [[package]]
 name = "snapclient-rs"
-version = "0.19.0-ibiscum.2"
+version = "0.19.0-ibiscum.3"
 dependencies = [
  "alsa",
  "anyhow",
@@ -2703,7 +2703,7 @@ dependencies = [
 
 [[package]]
 name = "snapserver-rs"
-version = "0.19.0-ibiscum.2"
+version = "0.19.0-ibiscum.3"
 dependencies = [
  "anyhow",
  "astro-dnssd",

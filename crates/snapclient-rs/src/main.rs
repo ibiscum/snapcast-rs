@@ -166,7 +166,7 @@ fn main() -> anyhow::Result<()> {
                         ));
                     }
                     ClientEvent::TimeSyncComplete { diff_ms } => {
-                        tracing::info!(diff_ms, "Time sync complete");
+                        tracing::info!(monotonic_offset_ms = diff_ms, "Time sync complete");
                         #[cfg(target_os = "linux")]
                         notify_service(sd_notify::NotifyState::Ready);
                     }
