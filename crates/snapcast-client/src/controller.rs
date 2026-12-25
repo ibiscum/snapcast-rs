@@ -277,7 +277,7 @@ impl Controller {
                     .unwrap_or_else(|e| e.into_inner())
                     .diff_to_server_usec();
                 let diff_ms = diff as f64 / 1000.0;
-                tracing::info!(diff_ms, "Time sync complete");
+                tracing::info!(monotonic_offset_ms = diff_ms, "Time sync complete");
                 self.emit(ClientEvent::TimeSyncComplete { diff_ms });
                 sync_complete = true;
             }

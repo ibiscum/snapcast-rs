@@ -153,8 +153,9 @@ switch back to a different stream.
 
 ## 4) Time sync note
 
-`diff_ms` is based on a monotonic clock domain, not wall-clock time. Large
-offset values can be normal across hosts and are not automatically a failure.
+`diff_ms` (logged as `monotonic_offset_ms`) is based on a monotonic clock
+domain, not wall-clock time. Large offset values can be normal across hosts and
+are not automatically a failure.
 
 ## 5) When to enable `resampler` / `adaptive-resampling`
 
