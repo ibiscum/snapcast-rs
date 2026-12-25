@@ -264,7 +264,7 @@ flamegraph --perfdata perf-hw-new.data -o docs/flamegraph-hw-new.svg \
   --title "snapclient-rs ALSA hw (new)" --subtitle "prebuilt binary + perf.data"
 ```
 
-![ALSA hw flamegraph (new run)](./flamegraph-hw-new.svg)
+![ALSA hw flamegraph (new run)](https://raw.githubusercontent.com/ibiscum/snapcast-rs/main/docs/flamegraph-hw-new.svg)
 
 #### Analyze and compare (`perf-hw-new.data` vs `perf.data.2`)
 
