@@ -190,7 +190,7 @@ After=network-online.target pipewire.service pipewire-pulse.service wireplumber.
 [Service]
 Type=simple
 EnvironmentFile=-%h/.config/snapclient-rs/env
-ExecStart=/usr/local/bin/snapclient-rs ${SNAPCLIENT_SERVER_URL:-tcp://127.0.0.1:1704} ${SNAPCLIENT_ARGS}
+ExecStart=/usr/local/bin/snapclient-rs $SNAPCLIENT_SERVER_URL $SNAPCLIENT_ARGS
 Restart=always
 RestartSec=2
 
@@ -242,7 +242,7 @@ Type=simple
 User=snapcast
 Group=audio
 EnvironmentFile=-/etc/default/snapclient-rs
-ExecStart=/usr/local/bin/snapclient-rs ${SNAPCLIENT_SERVER_URL:-tcp://127.0.0.1:1704} ${SNAPCLIENT_ARGS}
+ExecStart=/usr/local/bin/snapclient-rs $SNAPCLIENT_SERVER_URL $SNAPCLIENT_ARGS
 Restart=always
 RestartSec=2
 
@@ -255,7 +255,17 @@ ProtectHome=true
 WantedBy=multi-user.target
 ```
 
-Use this variant only if your audio stack works correctly without a logged-in user session.
+Use this variant only if your audio stack works correctly without a logged-in user session. It is recommended to run with a dedicated user.
+
+```bash
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin snapcast
+sudo usermod -aG audio snapcast
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now snapclient-rs.service
+```
+
+
 
 ---
 

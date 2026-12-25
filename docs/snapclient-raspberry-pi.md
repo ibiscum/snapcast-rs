@@ -41,7 +41,7 @@ General machine-local optimization:
 RUSTFLAGS="-C target-cpu=native" \
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
   CARGO_PROFILE_RELEASE_LTO=thin \
-  cargo build -j 1 -p snapclient-rs --release --no-default-features --features "mdns,f32lz4,resampler,adaptive-resampling,alsa-backend,snapcast-client/flac-rusty-decode"
+  cargo build -j 1 -p snapclient-rs --release --no-default-features --features "mdns,f32lz4,resampler,adaptive-resampling,alsa-backend,flac-rusty-decode"
 ```
 
 Raspberry Pi 4 Model B (Revision 1.5) explicit variant:
@@ -50,7 +50,7 @@ Raspberry Pi 4 Model B (Revision 1.5) explicit variant:
 RUSTFLAGS="-C target-cpu=cortex-a72 -C target-feature=+crc,+crypto" \
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
   CARGO_PROFILE_RELEASE_LTO=thin \
-  cargo build -j 1 -p snapclient-rs --release --no-default-features --features "mdns,f32lz4,resampler,adaptive-resampling,alsa-backend,snapcast-client/flac-rusty-decode"
+  cargo build -j 1 -p snapclient-rs --release --no-default-features --features "mdns,f32lz4,resampler,adaptive-resampling,alsa-backend,flac-rusty-decode"
 ```
 
 ## 6) Install binary
