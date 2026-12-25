@@ -36,6 +36,7 @@ resampler = ["snapcast-client/resampler"]
 adaptive-resampling = ["resampler", "snapcast-client/adaptive-resampling"]
 custom-protocol = ["snapcast-client/custom-protocol"]
 encryption = ["snapcast-client/encryption"]
+flac-rusty-decode = ["snapcast-client/flac-rusty-decode"]
 alsa-backend = []
 
 [target.'cfg(target_os = "linux")'.dependencies]

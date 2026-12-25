@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Bug Fixes
+
+* **snapclient-rs:** forward `flac-rusty-decode` as a first-class `snapclient-rs` feature (`snapclient-rs/flac-rusty-decode` -> `snapcast-client/flac-rusty-decode`) and include `feature=flac-rusty-decode` in `snapclient-rs -V` compile-time option reporting
+
+### Documentation
+
+* **systemd docs:** switch `snapclient-rs` unit `ExecStart` examples to safe environment expansion form (`$SNAPCLIENT_SERVER_URL $SNAPCLIENT_ARGS`) to avoid passing all CLI flags as one argument token
+
 ## [0.19.0-ibiscum.3]
 
 ### Documentation

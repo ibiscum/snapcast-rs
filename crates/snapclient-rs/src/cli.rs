@@ -317,6 +317,8 @@ fn compile_time_options() -> Vec<&'static str> {
     options.push("feature=custom-protocol");
     #[cfg(feature = "encryption")]
     options.push("feature=encryption");
+    #[cfg(feature = "flac-rusty-decode")]
+    options.push("feature=flac-rusty-decode");
     #[cfg(feature = "alsa-backend")]
     options.push("feature=alsa-backend");
     options
