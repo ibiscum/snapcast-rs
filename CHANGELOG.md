@@ -9,6 +9,7 @@
 ### Documentation
 
 * **systemd docs:** switch `snapclient-rs` unit `ExecStart` examples to safe environment expansion form (`$SNAPCLIENT_SERVER_URL $SNAPCLIENT_ARGS`) to avoid passing all CLI flags as one argument token
+* **snapclient buffers:** add `docs/snapclient-buffers.md` with an implementation-grounded explanation of stream buffers, `--latency` behavior, hard/soft sync thresholds, and Mermaid state/sequence diagrams for interpreting `Hard sync` log entries; plus a Raspberry Pi jitter-minimization section with concrete verification/tuning commands, a 3-command `pmap`/`smaps_rollup`/`ps` memory split mini-check with findings/recommendations guidance, and an English "Post-hw A/B next steps" section for system-level jitter reduction after `plughw` vs `hw` validation
 
 ## [0.19.0-ibiscum.3]
 
