@@ -19,9 +19,11 @@ use crate::stream::SampleEncoding;
 pub struct Resampler {
     resampler: Fft<f64>,
     in_format: SampleFormat,
-    in_encoding: SampleEncoding,
     out_format: SampleFormat,
     channels: usize,
+    sample_size: usize,
+    frame_size: usize,
+    decode_mode: DecodeMode,
     input_scratch: Vec<f64>,
     output_scratch: Vec<f64>,
 }
@@ -45,9 +47,10 @@ const I32_SCALE_F64: f64 = 1.0 / i32::MAX as f64;
 #[cfg(feature = "adaptive-resampling")]
 pub struct AdaptiveResampler {
     resampler: Async<f64>,
-    in_format: SampleFormat,
-    in_encoding: SampleEncoding,
     channels: usize,
+    sample_size: usize,
+    frame_size: usize,
+    decode_mode: DecodeMode,
     input_scratch: Vec<f64>,
     output_scratch: Vec<f64>,
 }
@@ -66,6 +69,8 @@ impl Resampler {
         }
 
         let channels = in_format.channels() as usize;
+        let sample_size = usize::from(in_format.sample_size());
+        let frame_size = channels * sample_size;
         ensure!(channels != 0, "cannot resample 0 channels");
         ensure!(
             chunk_frames >= 2,
@@ -80,6 +85,7 @@ impl Resampler {
             in_encoding,
             in_format.bits()
         );
+        let decode_mode = decode_mode(in_encoding, in_format.bits(), sample_size);
 
         let resampler = Fft::new(
             in_format.rate() as usize,
@@ -94,9 +100,11 @@ impl Resampler {
         Ok(Some(Self {
             resampler,
             in_format,
-            in_encoding,
             out_format,
             channels,
+            sample_size,
+            frame_size,
+            decode_mode,
             input_scratch: vec![0.0; input_frames * channels],
             output_scratch: vec![0.0; output_frames * channels],
         }))
@@ -124,10 +132,7 @@ impl Resampler {
     /// Output is interleaved little-endian f32 and may be empty while an FFT
     /// block accumulates. Scratch buffers are allocated once and reused.
     pub fn process(&mut self, data: &mut Vec<u8>) -> Result<()> {
-        let sample_size = usize::from(self.in_format.sample_size());
-        let mode = decode_mode(self.in_encoding, self.in_format.bits(), sample_size);
-        let frame_size = self.channels * sample_size;
-        let in_frames = data.len() / frame_size;
+        let in_frames = data.len() / self.frame_size;
         let expected = self.input_frames();
         ensure!(
             in_frames == expected,
@@ -138,8 +143,8 @@ impl Resampler {
             self.input_scratch.resize(in_samples, 0.0);
         }
         decode_interleaved_samples(
-            &data[..in_samples * sample_size],
-            mode,
+            &data[..in_samples * self.sample_size],
+            self.decode_mode,
             &mut self.input_scratch[..in_samples],
         );
 
@@ -190,6 +195,8 @@ impl AdaptiveResampler {
         }
 
         let channels = in_format.channels() as usize;
+        let sample_size = usize::from(in_format.sample_size());
+        let frame_size = channels * sample_size;
         ensure!(channels != 0, "cannot resample 0 channels");
         ensure!(
             output_frames >= 2,
@@ -204,6 +211,7 @@ impl AdaptiveResampler {
             in_encoding,
             in_format.bits()
         );
+        let decode_mode = decode_mode(in_encoding, in_format.bits(), sample_size);
         ensure!(
             in_format.channels() == out_format.channels(),
             "cannot resample {} input channels to {} output channels",
@@ -227,9 +235,10 @@ impl AdaptiveResampler {
         let output_frames = resampler.output_frames_next();
         Ok(Some(Self {
             resampler,
-            in_format,
-            in_encoding,
             channels,
+            sample_size,
+            frame_size,
+            decode_mode,
             input_scratch: vec![0.0; input_frames * channels],
             output_scratch: vec![0.0; output_frames * channels],
         }))
@@ -258,10 +267,7 @@ impl AdaptiveResampler {
 
     /// Resample one input chunk into fixed-size interleaved f32 bytes.
     pub fn process(&mut self, data: &mut Vec<u8>) -> Result<()> {
-        let sample_size = usize::from(self.in_format.sample_size());
-        let mode = decode_mode(self.in_encoding, self.in_format.bits(), sample_size);
-        let frame_size = self.channels * sample_size;
-        let in_frames = data.len() / frame_size;
+        let in_frames = data.len() / self.frame_size;
         let expected = self.input_frames();
         ensure!(
             in_frames == expected,
@@ -273,8 +279,8 @@ impl AdaptiveResampler {
             self.input_scratch.resize(in_samples, 0.0);
         }
         decode_interleaved_samples(
-            &data[..in_samples * sample_size],
-            mode,
+            &data[..in_samples * self.sample_size],
+            self.decode_mode,
             &mut self.input_scratch[..in_samples],
         );
 
@@ -326,13 +332,12 @@ fn decode_mode(in_encoding: SampleEncoding, bits: u16, sample_size: usize) -> De
 fn decode_interleaved_samples(input: &[u8], mode: DecodeMode, out: &mut [f64]) {
     match mode {
         DecodeMode::I16 => {
-            for (dst, sample_bytes) in out.iter_mut().zip(input.chunks_exact(2)) {
-                *dst =
-                    i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f64 * I16_SCALE_F64;
+            for (dst, sample_bytes) in out.iter_mut().zip(input.as_chunks::<2>().0) {
+                *dst = i16::from_le_bytes(*sample_bytes) as f64 * I16_SCALE_F64;
             }
         }
         DecodeMode::I24InLe32 => {
-            for (dst, sample_bytes) in out.iter_mut().zip(input.chunks_exact(4)) {
+            for (dst, sample_bytes) in out.iter_mut().zip(input.as_chunks::<4>().0) {
                 let sign = if (sample_bytes[2] & 0x80) != 0 {
                     0xFF
                 } else {
@@ -344,24 +349,13 @@ fn decode_interleaved_samples(input: &[u8], mode: DecodeMode, out: &mut [f64]) {
             }
         }
         DecodeMode::I32 => {
-            for (dst, sample_bytes) in out.iter_mut().zip(input.chunks_exact(4)) {
-                *dst = i32::from_le_bytes([
-                    sample_bytes[0],
-                    sample_bytes[1],
-                    sample_bytes[2],
-                    sample_bytes[3],
-                ]) as f64
-                    * I32_SCALE_F64;
+            for (dst, sample_bytes) in out.iter_mut().zip(input.as_chunks::<4>().0) {
+                *dst = i32::from_le_bytes(*sample_bytes) as f64 * I32_SCALE_F64;
             }
         }
         DecodeMode::F32 => {
-            for (dst, sample_bytes) in out.iter_mut().zip(input.chunks_exact(4)) {
-                *dst = f32::from_le_bytes([
-                    sample_bytes[0],
-                    sample_bytes[1],
-                    sample_bytes[2],
-                    sample_bytes[3],
-                ]) as f64;
+            for (dst, sample_bytes) in out.iter_mut().zip(input.as_chunks::<4>().0) {
+                *dst = f32::from_le_bytes(*sample_bytes) as f64;
             }
         }
     }
@@ -419,7 +413,7 @@ impl SpscResamplerBridge {
             output_producer,
             output_consumer,
             process_block: vec![0u8; input_block_bytes],
-            pop_block: Vec::new(),
+            pop_block: Vec::with_capacity(output_block_bytes_cap),
             input_block_bytes,
             output_block_bytes_cap,
         })
@@ -464,6 +458,10 @@ impl SpscResamplerBridge {
             return 0;
         }
         let byte_count = sample_count * 4;
+        if self.pop_block.capacity() < byte_count {
+            self.pop_block
+                .reserve(byte_count - self.pop_block.capacity());
+        }
         self.pop_block.resize(byte_count, 0);
         let (popped, _) = self
             .output_consumer

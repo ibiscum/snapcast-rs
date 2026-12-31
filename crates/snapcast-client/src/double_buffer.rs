@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 #[derive(Debug, Clone)]
 pub struct DoubleBuffer {
     buf: VecDeque<i64>,
+    scratch: Vec<i64>,
     capacity: usize,
 }
 
@@ -17,6 +18,7 @@ impl DoubleBuffer {
     pub fn new(capacity: usize) -> Self {
         Self {
             buf: VecDeque::with_capacity(capacity),
+            scratch: Vec::with_capacity(capacity),
             capacity,
         }
     }
@@ -26,7 +28,7 @@ impl DoubleBuffer {
         if self.capacity == 0 {
             return;
         }
-        if self.buf.len() >= self.capacity {
+        if self.buf.len() == self.capacity {
             self.buf.pop_front();
         }
         self.buf.push_back(value);
@@ -39,11 +41,25 @@ impl DoubleBuffer {
     /// Otherwise, averages the centered window of `mean_count` sorted values,
     /// choosing the higher window if two are equally centered. The mean is
     /// truncated toward zero.
-    pub fn median(&self, mean_count: usize) -> i64 {
+    pub fn median(&mut self, mean_count: usize) -> i64 {
         if self.buf.is_empty() {
             return 0;
         }
-        let mut values: Vec<i64> = self.buf.iter().copied().collect();
+        if self.buf.len() == 1 {
+            return self.buf[0];
+        }
+        if self.buf.len() == 2 && (mean_count <= 1 || self.buf.len() < mean_count) {
+            return self.buf[0].max(self.buf[1]);
+        }
+        if self.buf.len() == 2 && mean_count == 2 {
+            let sum = i128::from(self.buf[0]) + i128::from(self.buf[1]);
+            let avg = sum / 2;
+            return i64::try_from(avg).expect("average of i64 values must fit in i64");
+        }
+
+        self.scratch.clear();
+        self.scratch.extend(self.buf.iter().copied());
+        let values = &mut self.scratch;
 
         if mean_count <= 1 || values.len() < mean_count {
             let middle = values.len() / 2;
@@ -60,7 +76,7 @@ impl DoubleBuffer {
     }
 
     /// Simple median (mean_count=1).
-    pub fn median_simple(&self) -> i64 {
+    pub fn median_simple(&mut self) -> i64 {
         self.median(1)
     }
 
@@ -93,7 +109,7 @@ mod tests {
 
     #[test]
     fn empty_median_is_zero() {
-        let db = DoubleBuffer::new(10);
+        let mut db = DoubleBuffer::new(10);
         assert_eq!(db.median_simple(), 0);
     }
 

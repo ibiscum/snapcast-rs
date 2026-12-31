@@ -135,6 +135,10 @@ const SHORT_BUFFER_SIZE: usize = 100;
 const BUFFER_SIZE: usize = 500;
 /// Default buffer in milliseconds.
 const DEFAULT_BUFFER_MS: i64 = 1000;
+/// Initial chunk queue capacity for bursty network delivery.
+const DEFAULT_CHUNK_QUEUE_CAPACITY: usize = 64;
+/// Tracing target for periodic stream statistics logs.
+const STREAM_STATS_LOG_TARGET: &str = "snapcast_client::stream";
 
 /// Time-synchronized PCM stream buffer.
 ///
@@ -172,6 +176,7 @@ pub struct Stream {
     format: SampleFormat,
     frame_size: usize,
     sample_rate: i64,
+    nominal_rate_f64: f64,
     /// Encoding of samples stored in chunks.
     encoding: SampleEncoding,
     /// Queue of pending PCM chunks.
@@ -220,8 +225,9 @@ impl Stream {
             format,
             frame_size,
             sample_rate,
+            nominal_rate_f64: sample_rate as f64,
             encoding,
-            chunks: VecDeque::new(),
+            chunks: VecDeque::with_capacity(DEFAULT_CHUNK_QUEUE_CAPACITY),
             current: None,
             buffer_ms: DEFAULT_BUFFER_MS,
             hard_sync: true,
@@ -397,7 +403,7 @@ impl Stream {
             server_now_usec - chunk_start - self.buffer_ms * 1000 + output_buffer_dac_time_usec;
 
         // Reset sample rate to nominal, soft sync may override below
-        self.set_real_sample_rate(self.format.rate() as f64);
+        self.set_real_sample_rate(self.nominal_rate_f64);
         let mini_median = self.mini_buffer.median_simple();
 
         // Hard sync re-trigger thresholds (matching C++)
@@ -440,14 +446,14 @@ impl Stream {
             {
                 let rate = (self.short_median as f64 / 100.0) * RATE_CORRECTION_SCALE;
                 let rate = 1.0 - rate.min(MAX_RATE_CORRECTION);
-                self.set_real_sample_rate(self.format.rate() as f64 * rate);
+                self.set_real_sample_rate(self.nominal_rate_f64 * rate);
             } else if self.short_median < -CORRECTION_BEGIN_USEC
                 && mini_median < -SOFT_SYNC_MIN_USEC
                 && age_usec < -SOFT_SYNC_MIN_USEC
             {
                 let rate = (-self.short_median as f64 / 100.0) * RATE_CORRECTION_SCALE;
                 let rate = 1.0 + rate.min(MAX_RATE_CORRECTION);
-                self.set_real_sample_rate(self.format.rate() as f64 * rate);
+                self.set_real_sample_rate(self.nominal_rate_f64 * rate);
             }
         }
 
@@ -460,7 +466,7 @@ impl Stream {
             self.median = self.buffer.median_simple();
             self.short_median = self.short_buffer.median_simple();
             tracing::debug!(
-                target: "Stats",
+                target: STREAM_STATS_LOG_TARGET,
                 "Chunk: {}\t{}\t{}\t{}\t{}\t{}\t{}",
                 age_usec,
                 mini_median,
@@ -479,6 +485,9 @@ impl Stream {
     /// Fill `output` with silence.
     pub fn get_silence(&self, output: &mut [u8], frames: u32) {
         let _ = frames;
+        if output.is_empty() {
+            return;
+        }
         output.fill(0);
     }
 
@@ -532,25 +541,27 @@ impl Stream {
         if correction == 1 {
             let split = to_read as usize / 2;
             let first_frames = split.saturating_sub(1);
-            let first = first_frames * frame_size;
-            output[..first].copy_from_slice(&self.read_buf[..first]);
+            let first_bytes = first_frames * frame_size;
+            output[..first_bytes].copy_from_slice(&self.read_buf[..first_bytes]);
             let remaining = frames as usize - first_frames;
-            let src = split * frame_size;
-            let dst = first_frames * frame_size;
-            let len = remaining * frame_size;
-            output[dst..dst + len].copy_from_slice(&self.read_buf[src..src + len]);
+            let src_start = split * frame_size;
+            let dst_start = first_bytes;
+            let remaining_bytes = remaining * frame_size;
+            output[dst_start..dst_start + remaining_bytes]
+                .copy_from_slice(&self.read_buf[src_start..src_start + remaining_bytes]);
             return ts;
         }
 
         if correction == -1 {
             let split = frames as usize / 2;
-            let first = split * frame_size;
-            output[..first].copy_from_slice(&self.read_buf[..first]);
-            let src = (split - 1) * frame_size;
-            let dst = split * frame_size;
+            let first_bytes = split * frame_size;
+            output[..first_bytes].copy_from_slice(&self.read_buf[..first_bytes]);
+            let src_start = first_bytes - frame_size;
+            let dst_start = first_bytes;
             let remaining = frames as usize - split;
-            let len = remaining * frame_size;
-            output[dst..dst + len].copy_from_slice(&self.read_buf[src..src + len]);
+            let remaining_bytes = remaining * frame_size;
+            output[dst_start..dst_start + remaining_bytes]
+                .copy_from_slice(&self.read_buf[src_start..src_start + remaining_bytes]);
             return ts;
         }
 
@@ -720,6 +731,11 @@ mod tests {
         stream.add_chunk(make_chunk(100, 0, 480, f));
         stream.add_chunk(make_chunk(100, 10_000, 480, f));
         assert_eq!(stream.chunk_count(), 2);
+    }
+
+    #[test]
+    fn stream_stats_log_target_matches_documented_filter_target() {
+        assert_eq!(STREAM_STATS_LOG_TARGET, "snapcast_client::stream");
     }
 
     #[test]

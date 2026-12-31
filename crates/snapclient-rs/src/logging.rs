@@ -9,16 +9,19 @@ use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::MakeWriter;
 
 /// Convert snapcast-style log filter to tracing EnvFilter syntax.
 ///
 /// Snapcast: `*:info,Stream:debug` → tracing: `info,snapcast_client::stream=debug`
 fn convert_filter(filter: &str) -> Result<String> {
-    filter
+    let mut directives = String::new();
+    for part in filter
         .split(',')
         .map(str::trim)
         .filter(|part| !part.is_empty())
-        .map(|part| {
+    {
+        let directive = {
             let (tag, level) = part
                 .rsplit_once(':')
                 .map_or(("*", part), |(tag, level)| (tag.trim(), level.trim()));
@@ -29,14 +32,18 @@ fn convert_filter(filter: &str) -> Result<String> {
                 .with_context(|| format!("invalid log level for tag '{tag}': {level}"))?;
 
             if tag == "*" {
-                Ok(level.to_string())
+                level.to_string()
             } else {
                 let module = normalize_tag(tag);
-                Ok(format!("{module}={level}"))
+                format!("{module}={level}")
             }
-        })
-        .collect::<Result<Vec<_>>>()
-        .map(|directives| directives.join(","))
+        };
+        if !directives.is_empty() {
+            directives.push(',');
+        }
+        directives.push_str(&directive);
+    }
+    Ok(directives)
 }
 
 fn normalized_level(level: &str) -> Cow<'_, str> {
@@ -54,32 +61,36 @@ fn normalized_level(level: &str) -> Cow<'_, str> {
 }
 
 fn normalize_tag(tag: &str) -> &str {
-    if tag.eq_ignore_ascii_case("stream") {
-        "snapcast_client::stream"
-    } else if tag.eq_ignore_ascii_case("controller") {
-        "snapcast_client::controller"
-    } else if tag.eq_ignore_ascii_case("connection") {
-        "snapcast_client::connection"
-    } else if tag.eq_ignore_ascii_case("timeprovider") || tag.eq_ignore_ascii_case("time_provider")
-    {
-        "snapcast_client::time_provider"
-    } else if tag.eq_ignore_ascii_case("player")
-        || tag.eq_ignore_ascii_case("coreaudioplayer")
-        || tag.eq_ignore_ascii_case("alsaplayer")
-        || tag.eq_ignore_ascii_case("pulseplayer")
-    {
-        "snapclient_rs::player"
-    } else if tag.eq_ignore_ascii_case("flac") || tag.eq_ignore_ascii_case("flacdecoder") {
-        "snapcast_client::decoder::flac"
-    } else if tag.eq_ignore_ascii_case("opus") || tag.eq_ignore_ascii_case("opusdecoder") {
-        "snapcast_client::decoder::opus"
-    } else if tag.eq_ignore_ascii_case("ogg") || tag.eq_ignore_ascii_case("oggdecoder") {
-        "snapcast_client::decoder::vorbis"
-    } else if tag.eq_ignore_ascii_case("stats") || tag.eq_ignore_ascii_case("latency") {
-        "snapcast_client::stream"
+    let key_storage;
+    let key = if tag.bytes().any(|b| b.is_ascii_uppercase()) {
+        key_storage = tag.to_ascii_lowercase();
+        key_storage.as_str()
     } else {
         tag
+    };
+
+    match key {
+        "stream" | "stats" | "latency" => "snapcast_client::stream",
+        "controller" => "snapcast_client::controller",
+        "connection" => "snapcast_client::connection",
+        "timeprovider" | "time_provider" => "snapcast_client::time_provider",
+        "player" | "coreaudioplayer" | "alsaplayer" | "pulseplayer" => "snapclient_rs::player",
+        "flac" | "flacdecoder" => "snapcast_client::decoder::flac",
+        "opus" | "opusdecoder" => "snapcast_client::decoder::opus",
+        "ogg" | "oggdecoder" => "snapcast_client::decoder::vorbis",
+        _ => tag,
     }
+}
+
+fn init_with_writer<W>(env_filter: EnvFilter, writer: W, ansi: bool)
+where
+    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+{
+    tracing_subscriber::fmt()
+        .with_env_filter(env_filter)
+        .with_writer(writer)
+        .with_ansi(ansi)
+        .init();
 }
 
 /// Initialize logging from CLI options.
@@ -98,25 +109,9 @@ pub(crate) fn init(sink: &str, filter: &str) -> Result<()> {
     };
 
     match sink {
-        "null" => {
-            // No output
-            tracing_subscriber::fmt()
-                .with_env_filter(env_filter)
-                .with_writer(std::io::sink)
-                .init();
-        }
-        "stdout" => {
-            tracing_subscriber::fmt()
-                .with_env_filter(env_filter)
-                .with_writer(std::io::stdout)
-                .init();
-        }
-        "stderr" | "system" => {
-            tracing_subscriber::fmt()
-                .with_env_filter(env_filter)
-                .with_writer(std::io::stderr)
-                .init();
-        }
+        "null" => init_with_writer(env_filter, std::io::sink, true),
+        "stdout" => init_with_writer(env_filter, std::io::stdout, true),
+        "stderr" | "system" => init_with_writer(env_filter, std::io::stderr, true),
         s if s.starts_with("file:") => {
             let path = s[5..].trim();
             anyhow::ensure!(
@@ -128,11 +123,7 @@ pub(crate) fn init(sink: &str, filter: &str) -> Result<()> {
                 .append(true)
                 .open(path)
                 .map_err(|e| anyhow::anyhow!("failed to open log file {path}: {e}"))?;
-            tracing_subscriber::fmt()
-                .with_env_filter(env_filter)
-                .with_writer(file)
-                .with_ansi(false)
-                .init();
+            init_with_writer(env_filter, file, false);
         }
         other => {
             bail!("invalid log sink: {other} (expected stdout|stderr|null|system|file:<path>)")

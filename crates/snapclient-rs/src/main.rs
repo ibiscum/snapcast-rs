@@ -3,12 +3,16 @@ mod logging;
 mod mixer;
 mod player;
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use anyhow::Context;
 use snapcast_client::{ClientCommand, ClientConfig, ClientEvent, SnapClient};
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(feature = "encryption")]
+    let mut cli = cli::Cli::parse_with_build_info();
+    #[cfg(not(feature = "encryption"))]
     let cli = cli::Cli::parse_with_build_info();
 
     logging::init(&cli.logsink, &cli.logfilter)?;
@@ -18,7 +22,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     #[cfg(feature = "encryption")]
-    let encryption_psk = cli.encryption_psk.clone();
+    let encryption_psk = cli.encryption_psk.take();
     #[cfg(feature = "mdns")]
     let mut settings = cli.into_settings()?;
     #[cfg(not(feature = "mdns"))]
@@ -142,7 +146,9 @@ fn main() -> anyhow::Result<()> {
         // Log events + apply volume
         let event_mixer = mixer.clone();
         let mut events = events;
-        tokio::spawn(async move {
+        let mut event_task = tokio::spawn(async move {
+            #[cfg(target_os = "linux")]
+            let mut status_buf = String::with_capacity(32);
             while let Some(event) = events.recv().await {
                 match event {
                     ClientEvent::Connected { host, port } => {
@@ -159,11 +165,17 @@ fn main() -> anyhow::Result<()> {
                         tracing::info!(volume, muted, "Volume changed");
                         event_mixer.set_volume(volume_percent_to_u8(volume), muted);
                         #[cfg(target_os = "linux")]
-                        notify_status(&format!(
-                            "Volume: {}%{}",
-                            volume,
-                            if muted { " (muted)" } else { "" }
-                        ));
+                        {
+                            use std::fmt::Write as _;
+                            status_buf.clear();
+                            let _ = write!(
+                                &mut status_buf,
+                                "Volume: {}%{}",
+                                volume,
+                                if muted { " (muted)" } else { "" }
+                            );
+                            notify_status(&status_buf);
+                        }
                     }
                     ClientEvent::TimeSyncComplete { diff_ms } => {
                         tracing::info!(monotonic_offset_ms = diff_ms, "Time sync complete");
@@ -216,14 +228,22 @@ fn main() -> anyhow::Result<()> {
                 .context("timeout stopping audio player")?
                 .context("audio player task join failed")
         };
-        let (client_result, player_result) = tokio::join!(client_result, player_result);
-        match (client_result, player_result) {
+        let event_result = async {
+            tokio::time::timeout_at(deadline, &mut event_task)
+                .await
+                .context("timeout stopping event handler")?
+                .context("event task join failed")
+        };
+        let (client_result, player_result, event_result) =
+            tokio::join!(client_result, player_result, event_result);
+        let client_player_result = match (client_result, player_result) {
             (Err(client_error), Err(player_error)) => {
                 tracing::error!(error = %player_error, "Audio shutdown failed");
                 Err(client_error)
             }
             (client_result, player_result) => client_result.and(player_result),
-        }
+        };
+        client_player_result.and(event_result)
     });
     // Native audio calls may not be interruptible. The player was already given
     // its shutdown deadline; don't wait indefinitely for a stuck backend here.
@@ -376,16 +396,16 @@ fn list_output_devices<D>(
     Ok(())
 }
 
-fn mixer_spec(mode: snapcast_client::config::MixerMode, parameter: &str) -> String {
+fn mixer_spec(mode: snapcast_client::config::MixerMode, parameter: &str) -> Cow<'_, str> {
     match mode {
-        snapcast_client::config::MixerMode::Software => "software".to_string(),
-        snapcast_client::config::MixerMode::Hardware => format!("hardware:{parameter}"),
-        snapcast_client::config::MixerMode::None => "none".to_string(),
+        snapcast_client::config::MixerMode::Software => Cow::Borrowed("software"),
+        snapcast_client::config::MixerMode::Hardware => Cow::Owned(format!("hardware:{parameter}")),
+        snapcast_client::config::MixerMode::None => Cow::Borrowed("none"),
         snapcast_client::config::MixerMode::Script => {
             tracing::warn!(
                 "Script mixer mode is not implemented in snapclient-rs, falling back to software"
             );
-            "software".to_string()
+            Cow::Borrowed("software")
         }
     }
 }

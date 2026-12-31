@@ -10,7 +10,7 @@ use flac_codec::decode::FlacByteReader;
 use rusty_flac::{DecodeError as RustyDecodeError, FrameDecoder as RustyFrameDecoder};
 use snapcast_proto::SampleFormat;
 use snapcast_proto::message::codec_header::CodecHeader;
-use std::io::{Chain, Cursor, Read};
+use std::io::{BufRead, Chain, Cursor, Read};
 
 use crate::decoder::Decoder;
 use crate::stream::SampleEncoding;
@@ -124,6 +124,12 @@ fn pcm_to_f32_into_with_params(
     let sample_count = pcm.len() / bytes_per_sample;
     out.resize(sample_count * 4, 0);
     match bytes_per_sample {
+        1 => {
+            for (sample, out_sample) in pcm.chunks_exact(1).zip(out.chunks_exact_mut(4)) {
+                let value = i8::from_le_bytes([sample[0]]) as i32;
+                out_sample.copy_from_slice(&((value as f32) * scale).to_le_bytes());
+            }
+        }
         2 => {
             for (sample, out_sample) in pcm.chunks_exact(2).zip(out.chunks_exact_mut(4)) {
                 let value = i16::from_le_bytes([sample[0], sample[1]]) as i32;
@@ -149,8 +155,10 @@ fn pcm_to_f32_into_with_params(
                 .zip(out.chunks_exact_mut(4))
             {
                 let mut value = 0i32;
-                for (i, &b) in sample.iter().enumerate() {
-                    value |= (b as i32) << (8 * i);
+                let mut i = 0usize;
+                while i < sample.len() {
+                    value |= (sample[i] as i32) << (8 * i);
+                    i += 1;
                 }
                 let storage_bits = (bytes_per_sample * 8) as u32;
                 if storage_bits < 32 && (value & (1 << (storage_bits - 1))) != 0 {
@@ -244,9 +252,20 @@ impl FlacDecoder {
                 return Ok(false);
             }
         };
-        if let Err(error) = reader.read_to_end(&mut self.pcm_scratch) {
-            tracing::warn!(codec = "flac", error = %error, "decode failed for FLAC chunk");
-            return Ok(false);
+        loop {
+            let chunk = match reader.fill_buf() {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    tracing::warn!(codec = "flac", error = %error, "decode failed for FLAC chunk");
+                    return Ok(false);
+                }
+            };
+            if chunk.is_empty() {
+                break;
+            }
+            self.pcm_scratch.extend_from_slice(chunk);
+            let consumed = chunk.len();
+            reader.consume(consumed);
         }
         self.convert_pcm_to_output(output)
     }
@@ -330,6 +349,33 @@ impl RustyFlacDecoder {
         }
     }
 
+    fn store_pending_owned(&mut self, pending: Vec<u8>) {
+        if pending.len() <= MAX_PENDING_FRAME_BYTES {
+            self.pending_frame_bytes = pending;
+        } else {
+            tracing::warn!(
+                codec = "flac",
+                buffered_bytes = pending.len(),
+                "dropping oversized buffered FLAC frame data"
+            );
+            self.pending_frame_bytes.clear();
+        }
+    }
+
+    fn store_pending_borrowed(&mut self, pending: &[u8]) {
+        if pending.len() <= MAX_PENDING_FRAME_BYTES {
+            self.pending_frame_bytes.clear();
+            self.pending_frame_bytes.extend_from_slice(pending);
+        } else {
+            tracing::warn!(
+                codec = "flac",
+                buffered_bytes = pending.len(),
+                "dropping oversized buffered FLAC frame data"
+            );
+            self.pending_frame_bytes.clear();
+        }
+    }
+
     fn decode_frames_into_output(
         &mut self,
         frame_bytes: &[u8],
@@ -367,17 +413,20 @@ impl RustyFlacDecoder {
             return Ok((false, consumed));
         }
 
-        output.clear();
-        output.reserve(self.interleaved_scratch.len() * 4);
+        output.resize(self.interleaved_scratch.len() * 4, 0);
         let source_bits = self.source_bits_per_sample;
         let source_positive_max = self.source_positive_max;
-        for sample in &self.interleaved_scratch {
+        for (sample, out_sample) in self
+            .interleaved_scratch
+            .iter()
+            .zip(output.chunks_exact_mut(4))
+        {
             let f = if source_bits == 32 && *sample == i32::MIN {
                 -1.0
             } else {
                 normalize_signed_sample(*sample, source_positive_max)
             };
-            output.extend_from_slice(&f.to_le_bytes());
+            out_sample.copy_from_slice(&f.to_le_bytes());
         }
         Ok((true, consumed))
     }
@@ -501,17 +550,10 @@ impl Decoder for RustyFlacDecoder {
         };
 
         if payload_offset >= input_bytes.len() {
-            if input_bytes.len() <= MAX_PENDING_FRAME_BYTES {
-                self.pending_frame_bytes = input_bytes.clone();
+            if had_pending {
+                self.store_pending_owned(input_bytes);
             } else {
-                tracing::warn!(
-                    codec = "flac",
-                    buffered_bytes = input_bytes.len(),
-                    "dropping oversized buffered FLAC frame data"
-                );
-                self.pending_frame_bytes.clear();
-            }
-            if !had_pending {
+                self.store_pending_borrowed(&input_bytes);
                 *data = input_bytes;
             }
             return Ok(false);
@@ -532,13 +574,11 @@ impl Decoder for RustyFlacDecoder {
         };
 
         if !decoded {
-            if input_bytes.len() <= MAX_PENDING_FRAME_BYTES {
-                self.pending_frame_bytes = input_bytes.clone();
-            }
-            if !had_pending {
-                *data = input_bytes;
+            if had_pending {
+                self.store_pending_owned(input_bytes);
             } else {
-                self.pending_frame_bytes = input_bytes;
+                self.store_pending_borrowed(&input_bytes);
+                *data = input_bytes;
             }
             return Ok(false);
         }

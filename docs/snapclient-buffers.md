@@ -182,6 +182,57 @@ top -b -n1 | head -n 20
 If needed, stop heavy transient jobs (package builds, indexing, media
 transcoding) while validating audio stability.
 
+### Optional: Wi-Fi band switch helper (2.4 GHz / 5 GHz)
+
+If wired Ethernet is not possible, you can pin a dual-band SSID to 5 GHz
+(or force 2.4 GHz for range tests) with:
+
+Find your WLAN interface name:
+
+```bash
+sudo iw dev | awk '$1=="Interface"{print $2}'
+```
+
+List SSIDs by band (set `BAND=5` or `BAND=2.4`):
+
+```bash
+BAND=5; IFACE=wlp3s0; sudo wpa_cli -i "$IFACE" scan >/dev/null; sleep 3; sudo wpa_cli -i "$IFACE" scan_results | awk -F '\t' -v band="$BAND" 'NR>2 {freq=$2+0; ssid=$5; if (ssid=="") next; if ((band=="5" && freq>=4900 && freq<=5900) || (band=="2.4" && freq>=2400 && freq<=2500)) print ssid}' | sort -u
+```
+
+If that returns empty, show the currently associated SSID/band directly:
+
+```bash
+IFACE=wlp3s0; sudo iw dev "$IFACE" link | awk -F': ' '/SSID|freq/ {print $2}'
+```
+
+```bash
+perl scripts/wifi-band-switch.pl --ssid "<your-ssid>" --band 5 --ifname wlp3s0
+```
+
+You can omit `--ssid` to use the current SSID automatically:
+
+```bash
+perl scripts/wifi-band-switch.pl --band 5 --ifname wlan0
+```
+
+List matching APs first without reconnecting:
+
+```bash
+perl scripts/wifi-band-switch.pl --ssid "<your-ssid>" --band 5 --ifname wlan0 --list
+```
+
+The helper picks the strongest access point in the requested band and requests
+reassociation via `wpa_cli`. In `--list` mode, if scan triggering is denied, it
+falls back to cached `wpa_cli` scan data and (if needed) current-link details
+from `iw`.
+
+Recommendation: if 5 GHz gets unstable at your client position, switch back to
+2.4 GHz explicitly:
+
+```bash
+perl scripts/wifi-band-switch.pl --ssid "<your-ssid>" --band 2.4 --ifname wlan0
+```
+
 ### 7) 3-command memory split mini-check (anon/file/shared)
 
 Set the PID once (example uses `snapclient-rs`):
@@ -237,3 +288,66 @@ focus on system-level jitter reduction:
    possible to reduce scheduling contention.
 6. Keep network path stable (wired Ethernet preferred; avoid Wi-Fi power-save
    behavior for the audio client path).
+
+### Manual run with `RUST_LOG` (after stopping system service)
+
+```bash
+RUST_LOG='info,snapcast_client::stream=debug,snapclient_rs::player=debug' \
+snapclient-rs \
+  --player alsa \
+  --mixer hardware:Master \
+  --soundcard hw:CARD=PCH,DEV=0 \
+  --latency 200 \
+  tcp://192.168.8.100:1704
+```
+
+### Next steps (keep `hw` path, no `plughw` switch)
+
+1. Run with RT scheduling and keep the same ALSA device:
+
+```bash
+RUST_LOG='info,snapcast_client::stream=debug,snapclient_rs::player=debug' \
+sudo --preserve-env=RUST_LOG chrt -f 60 \
+target/release/snapclient-rs \
+  --player alsa \
+  --mixer hardware:Master \
+  --soundcard hw:CARD=PCH,DEV=0 \
+  --latency 200 \
+  tcp://192.168.8.100:1704
+```
+
+Use a higher FIFO priority (example: 75) with the same command:
+
+```bash
+RUST_LOG='info,snapcast_client::stream=debug,snapclient_rs::player=debug' \
+sudo --preserve-env=RUST_LOG chrt -f 75 \
+target/release/snapclient-rs \
+  --player alsa \
+  --mixer hardware:Master \
+  --soundcard hw:CARD=PCH,DEV=0 \
+  --latency 200 \
+  tcp://192.168.8.100:1704
+```
+
+Check active scheduling policy/priority of the running process:
+
+```bash
+pidof snapclient-rs | xargs -r chrt -p
+```
+
+2. Observe ALSA runtime status during playback:
+
+```bash
+watch -n 0.5 'grep -H . /proc/asound/card*/pcm*/sub*/status'
+```
+
+3. Capture kernel/service warnings in the same time window:
+
+```bash
+sudo -A dmesg --color=never | grep -Ei 'alsa|snd|xrun|underrun|irq|hda'
+journalctl --no-pager -u snapclient-rs.service -n 200
+```
+
+
+
+

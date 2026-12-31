@@ -224,11 +224,11 @@ impl Default for ClientConfig {
 
 /// The embeddable Snapcast client.
 pub struct SnapClient {
-    config: ClientConfig,
-    event_tx: mpsc::Sender<ClientEvent>,
+    config: Option<ClientConfig>,
+    event_tx: Option<mpsc::Sender<ClientEvent>>,
     command_tx: mpsc::Sender<ClientCommand>,
     command_rx: Option<mpsc::Receiver<ClientCommand>>,
-    audio_tx: mpsc::Sender<AudioFrame>,
+    audio_tx: Option<mpsc::Sender<AudioFrame>>,
     /// Shared time provider — accessible by the binary for audio output.
     pub time_provider: std::sync::Arc<std::sync::Mutex<time_provider::TimeProvider>>,
     /// Shared stream — accessible by the binary for audio output.
@@ -256,11 +256,11 @@ impl SnapClient {
             SampleFormat::default(),
         )));
         let client = Self {
-            config,
-            event_tx,
+            config: Some(config),
+            event_tx: Some(event_tx),
             command_tx,
             command_rx: Some(command_rx),
-            audio_tx,
+            audio_tx: Some(audio_tx),
             time_provider,
             stream,
         };
@@ -281,15 +281,27 @@ impl SnapClient {
     /// This is a one-shot operation. Once polled, the future consumes the run
     /// slot even if startup fails or the future is canceled.
     pub async fn run(&mut self) -> anyhow::Result<()> {
+        let config = self
+            .config
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("run() already called"))?;
+        let event_tx = self
+            .event_tx
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("run() already called"))?;
+        let audio_tx = self
+            .audio_tx
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("run() already called"))?;
         let command_rx = self
             .command_rx
             .take()
             .ok_or_else(|| anyhow::anyhow!("run() already called"))?;
 
         let mut ctrl = controller::Controller::new(
-            self.config.clone(),
-            self.event_tx.clone(),
-            self.audio_tx.clone(),
+            config,
+            event_tx,
+            audio_tx,
             std::sync::Arc::clone(&self.time_provider),
             std::sync::Arc::clone(&self.stream),
         )?;
@@ -332,13 +344,15 @@ mod tests {
         }
     }
 
-    async fn read_message_header(peer: &mut TcpStream) -> BaseMessage {
+    async fn read_message_header(
+        peer: &mut TcpStream,
+        payload_scratch: &mut Vec<u8>,
+    ) -> BaseMessage {
         let mut bytes = [0; BaseMessage::HEADER_SIZE];
         peer.read_exact(&mut bytes).await.unwrap();
         let header = BaseMessage::read_from(&mut &bytes[..]).unwrap();
-        peer.read_exact(&mut vec![0; header.size as usize])
-            .await
-            .unwrap();
+        payload_scratch.resize(header.size as usize, 0);
+        peer.read_exact(payload_scratch).await.unwrap();
         header
     }
 
@@ -506,8 +520,9 @@ mod tests {
             tokio::select! {
                 _ = async {
                     let (mut peer, _) = listener.accept().await.unwrap();
+                    let mut payload_scratch = Vec::new();
                     assert_eq!(
-                        read_message_header(&mut peer).await.msg_type,
+                        read_message_header(&mut peer, &mut payload_scratch).await.msg_type,
                         MessageType::Hello
                     );
                     assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
@@ -534,8 +549,11 @@ mod tests {
         let (result, ()) = timeout(Duration::from_secs(3), async {
             tokio::join!(client.run(), async {
                 let (mut peer, _) = listener.accept().await.unwrap();
+                let mut payload_scratch = Vec::new();
                 assert_eq!(
-                    read_message_header(&mut peer).await.msg_type,
+                    read_message_header(&mut peer, &mut payload_scratch)
+                        .await
+                        .msg_type,
                     MessageType::Hello
                 );
                 cmd.send(ClientCommand::Stop).await.unwrap();
@@ -589,7 +607,8 @@ mod tests {
         let (result, ()) = timeout(TEST_TIMEOUT, async {
             tokio::join!(client.run(), async {
                 let (mut peer, _) = listener.accept().await.unwrap();
-                let mut header = read_message_header(&mut peer).await;
+                let mut payload_scratch = Vec::new();
+                let mut header = read_message_header(&mut peer, &mut payload_scratch).await;
                 assert_eq!(header.msg_type, MessageType::Hello);
                 header.msg_type = MessageType::ServerSettings;
                 let settings = MessagePayload::ServerSettings(ServerSettings {
@@ -604,7 +623,7 @@ mod tests {
 
                 // Initial probe, 50 quick probes, then the first regular probe.
                 for _ in 0..52 {
-                    header = read_message_header(&mut peer).await;
+                    header = read_message_header(&mut peer, &mut payload_scratch).await;
                     assert_eq!(header.msg_type, MessageType::Time);
                 }
                 assert!(matches!(

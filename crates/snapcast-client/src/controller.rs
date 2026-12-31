@@ -140,7 +140,7 @@ impl Controller {
 
     async fn send_hello(&mut self) -> Result<()> {
         let mac = get_mac_address();
-        let host_id = if self.settings.host_id.is_empty() {
+        let id = if self.settings.host_id.is_empty() {
             mac.clone()
         } else {
             self.settings.host_id.clone()
@@ -152,14 +152,14 @@ impl Controller {
         });
 
         let hello = Hello {
-            mac: mac.clone(),
+            mac,
             host_name: hostname(),
             version: VERSION.to_string(),
             client_name: self.settings.client_name.clone(),
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
             instance: self.settings.instance,
-            id: host_id,
+            id,
             snap_stream_protocol_version: snapcast_proto::PROTOCOL_VERSION,
             auth,
         };
@@ -308,14 +308,29 @@ impl Controller {
                 if let Some(ref mut dec) = self.decoder {
                     let mut data = wc.payload;
                     if dec.decode(&mut data)? {
-                        let samples_for_audio_tx = if self.audio_tx.capacity() > 0 {
+                        let audio_permit = match self.audio_tx.try_reserve() {
+                            Ok(permit) => Some(permit),
+                            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                                tracing::warn!(
+                                    "dropping decoded audio frame: audio channel is full"
+                                );
+                                None
+                            }
+                            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                                tracing::warn!(
+                                    "dropping decoded audio frame: audio channel is closed"
+                                );
+                                None
+                            }
+                        };
+
+                        let samples_for_audio_tx = if audio_permit.is_some() {
                             Some(samples_to_f32(
                                 &data,
                                 self.sample_format,
                                 self.sample_encoding,
                             )?)
                         } else {
-                            tracing::warn!("dropping decoded audio frame: audio channel is full");
                             None
                         };
 
@@ -333,17 +348,14 @@ impl Controller {
                         }
 
                         if let Some(samples) = samples_for_audio_tx.filter(|s| !s.is_empty()) {
-                            match self.audio_tx.try_send(crate::AudioFrame {
-                                samples,
-                                sample_rate: self.sample_format.rate(),
-                                channels: self.sample_format.channels(),
-                                timestamp_usec: wc.timestamp.sec as i64 * 1_000_000
-                                    + wc.timestamp.usec as i64,
-                            }) {
-                                Ok(()) => {}
-                                Err(e) => {
-                                    tracing::warn!(error = %e, "dropping decoded audio frame");
-                                }
+                            if let Some(permit) = audio_permit {
+                                permit.send(crate::AudioFrame {
+                                    samples,
+                                    sample_rate: self.sample_format.rate(),
+                                    channels: self.sample_format.channels(),
+                                    timestamp_usec: wc.timestamp.sec as i64 * 1_000_000
+                                        + wc.timestamp.usec as i64,
+                                });
                             }
                         }
                     }
@@ -487,35 +499,37 @@ fn get_mac_address() -> String {
 
 fn samples_to_f32(data: &[u8], format: SampleFormat, encoding: SampleEncoding) -> Result<Vec<f32>> {
     let samples = match encoding {
-        SampleEncoding::Float32 => data
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-            .collect(),
+        SampleEncoding::Float32 => {
+            let mut out = vec![0.0_f32; data.len() / 4];
+            for (chunk, sample) in data.as_chunks::<4>().0.iter().zip(out.iter_mut()) {
+                *sample = f32::from_le_bytes(*chunk);
+            }
+            out
+        }
         SampleEncoding::PcmInt => match format.bits() {
-            16 => data
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / i16::MAX as f32)
-                .collect(),
-            24 => data
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| {
-                    let sign = if (c[2] & 0x80) != 0 { 0xFF } else { 0x00 };
-                    i32::from_le_bytes([c[0], c[1], c[2], sign]) as f32
-                        / snapcast_proto::PCM_24BIT_MAX
-                })
-                .collect(),
-            32 => data
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32 / i32::MAX as f32)
-                .collect(),
+            16 => {
+                let mut out = vec![0.0_f32; data.len() / 2];
+                for (chunk, sample) in data.as_chunks::<2>().0.iter().zip(out.iter_mut()) {
+                    *sample = i16::from_le_bytes(*chunk) as f32 / i16::MAX as f32;
+                }
+                out
+            }
+            24 => {
+                let mut out = vec![0.0_f32; data.len() / 4];
+                for (chunk, sample) in data.as_chunks::<4>().0.iter().zip(out.iter_mut()) {
+                    let sign = if (chunk[2] & 0x80) != 0 { 0xFF } else { 0x00 };
+                    *sample = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], sign]) as f32
+                        / snapcast_proto::PCM_24BIT_MAX;
+                }
+                out
+            }
+            32 => {
+                let mut out = vec![0.0_f32; data.len() / 4];
+                for (chunk, sample) in data.as_chunks::<4>().0.iter().zip(out.iter_mut()) {
+                    *sample = i32::from_le_bytes(*chunk) as f32 / i32::MAX as f32;
+                }
+                out
+            }
             _ => bail!(
                 "unsupported PCM bit depth for sample conversion: {}",
                 format.bits()

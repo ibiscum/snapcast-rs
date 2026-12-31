@@ -277,6 +277,7 @@ fn run_cpal(
 
     let stream_cb = Arc::clone(&stream);
     let tp_cb = Arc::clone(&time_provider);
+    let decode_plan = output_decode_plan(format, encoding);
     // Reused across callbacks and resized in place to minimize heap activity in
     // the realtime audio path. Allocating inside a cpal callback can stall the
     // audio thread and cause xruns/glitches.
@@ -297,26 +298,8 @@ fn run_cpal(
                 now_usec() + tp.diff_to_server_usec()
             };
 
-            let mut s = stream_cb.lock().unwrap_or_else(|e| e.into_inner());
-            let current_format = s.format();
-            let current_encoding = s.encoding();
-
-            // Format change detection
-            if current_format != format || current_encoding != encoding {
-                // Return silence and hope the main loop picks up the change
-                data.fill(0.0);
-                return;
-            }
-
-            let frame_size = current_format.frame_size() as usize;
-            if frame_size == 0 {
-                data.fill(0.0);
-                return;
-            }
-
             #[cfg(feature = "resampler")]
             if let Some(ref mut r) = resampler {
-                drop(s);
                 if let Err(e) = r.fill(data, |pcm, frames, offset_usec| {
                     pcm.fill(0);
                     let mut s = stream_cb.lock().unwrap_or_else(|e| e.into_inner());
@@ -334,6 +317,16 @@ fn run_cpal(
                     return;
                 }
             } else {
+                let mut s = stream_cb.lock().unwrap_or_else(|e| e.into_inner());
+                if s.format() != format || s.encoding() != encoding {
+                    data.fill(0.0);
+                    return;
+                }
+                let frame_size = usize::from(format.frame_size());
+                if frame_size == 0 {
+                    data.fill(0.0);
+                    return;
+                }
                 pcm_buf.resize(num_frames * frame_size, 0);
                 s.get_player_chunk_or_silence(
                     server_now,
@@ -342,11 +335,20 @@ fn run_cpal(
                     num_frames as u32,
                 );
                 drop(s);
-
-                write_samples_to_output(data, &pcm_buf, current_format, current_encoding);
+                write_samples_to_output_with_plan(data, &pcm_buf, decode_plan);
             }
             #[cfg(not(feature = "resampler"))]
             {
+                let mut s = stream_cb.lock().unwrap_or_else(|e| e.into_inner());
+                if s.format() != format || s.encoding() != encoding {
+                    data.fill(0.0);
+                    return;
+                }
+                let frame_size = usize::from(format.frame_size());
+                if frame_size == 0 {
+                    data.fill(0.0);
+                    return;
+                }
                 pcm_buf.resize(num_frames * frame_size, 0);
                 s.get_player_chunk_or_silence(
                     server_now,
@@ -355,8 +357,7 @@ fn run_cpal(
                     num_frames as u32,
                 );
                 drop(s);
-
-                write_samples_to_output(data, &pcm_buf, current_format, current_encoding);
+                write_samples_to_output_with_plan(data, &pcm_buf, decode_plan);
             }
 
             // Apply software volume
@@ -473,6 +474,7 @@ fn run_alsa(
     let mut output_i32 = Vec::new();
     let mut output_i16 = Vec::new();
     let mut pcm_buf: Vec<u8> = Vec::new();
+    let decode_plan = output_decode_plan(format, encoding);
     let io = match output_format {
         AlsaPlaybackFormat::Float32 => AlsaIo::Float32(pcm.io_f32()?),
         AlsaPlaybackFormat::S32Le => AlsaIo::S32Le(pcm.io_i32()?),
@@ -511,16 +513,9 @@ fn run_alsa(
                     let tp = time_provider.lock().unwrap_or_else(|e| e.into_inner());
                     now_usec() + tp.diff_to_server_usec()
                 };
-                let mut s = stream.lock().unwrap_or_else(|e| e.into_inner());
-                let current_format = s.format();
-                let current_encoding = s.encoding();
-                if current_format != format || current_encoding != encoding {
-                    return Ok(());
-                }
 
                 #[cfg(feature = "resampler")]
                 if let Some(ref mut r) = resampler {
-                    drop(s);
                     r.fill(&mut output, |pcm, frames, offset_usec| {
                         let mut stream_guard = stream.lock().unwrap_or_else(|e| e.into_inner());
                         if stream_guard.format() == format && stream_guard.encoding() == encoding {
@@ -537,7 +532,13 @@ fn run_alsa(
                         }
                     })?;
                 } else {
-                    let frame_size = current_format.frame_size() as usize;
+                    let mut s = stream.lock().unwrap_or_else(|e| e.into_inner());
+                    let current_format = s.format();
+                    let current_encoding = s.encoding();
+                    if current_format != format || current_encoding != encoding {
+                        return Ok(());
+                    }
+                    let frame_size = usize::from(format.frame_size());
                     if frame_size == 0 {
                         output.fill(0.0);
                     } else {
@@ -549,17 +550,18 @@ fn run_alsa(
                             period_frames as u32,
                         );
                         drop(s);
-                        write_samples_to_output(
-                            &mut output,
-                            &pcm_buf,
-                            current_format,
-                            current_encoding,
-                        );
+                        write_samples_to_output_with_plan(&mut output, &pcm_buf, decode_plan);
                     }
                 }
                 #[cfg(not(feature = "resampler"))]
                 {
-                    let frame_size = current_format.frame_size() as usize;
+                    let mut s = stream.lock().unwrap_or_else(|e| e.into_inner());
+                    let current_format = s.format();
+                    let current_encoding = s.encoding();
+                    if current_format != format || current_encoding != encoding {
+                        return Ok(());
+                    }
+                    let frame_size = usize::from(format.frame_size());
                     if frame_size == 0 {
                         output.fill(0.0);
                     } else {
@@ -571,12 +573,7 @@ fn run_alsa(
                             period_frames as u32,
                         );
                         drop(s);
-                        write_samples_to_output(
-                            &mut output,
-                            &pcm_buf,
-                            current_format,
-                            current_encoding,
-                        );
+                        write_samples_to_output_with_plan(&mut output, &pcm_buf, decode_plan);
                     }
                 }
 
@@ -772,12 +769,15 @@ impl PlaybackResampler {
         let frames = (input.rate() / 50).max(2) as usize;
         Ok(
             snapcast_client::resampler::Resampler::new_if_needed(input, output, encoding, frames)?
-                .map(|inner| Self {
-                    inner,
-                    input,
-                    block: Vec::new(),
-                    offset: 0,
-                    pending_ticks: 0,
+                .map(|inner| {
+                    let block_len = inner.input_frames() * usize::from(input.frame_size());
+                    Self {
+                        inner,
+                        input,
+                        block: vec![0u8; block_len],
+                        offset: block_len,
+                        pending_ticks: 0,
+                    }
                 }),
         )
     }
@@ -851,13 +851,16 @@ impl AdaptivePlaybackResampler {
                 encoding,
                 output_frames,
             )?
-            .map(|inner| Self {
-                inner,
-                input,
-                output_rate: output.rate(),
-                block: Vec::new(),
-                offset: 0,
-                pending_ticks: 0,
+            .map(|inner| {
+                let block_len = inner.input_frames() * usize::from(input.frame_size());
+                Self {
+                    inner,
+                    input,
+                    output_rate: output.rate(),
+                    block: vec![0u8; block_len],
+                    offset: block_len,
+                    pending_ticks: 0,
+                }
             }),
         )
     }
@@ -971,19 +974,48 @@ fn apply_software_volume(output: &mut [f32], gain: f32) {
     }
 }
 
+#[cfg(test)]
 fn write_samples_to_output(
     output: &mut [f32],
     samples: &[u8],
     format: snapcast_proto::SampleFormat,
     encoding: SampleEncoding,
 ) {
+    let plan = output_decode_plan(format, encoding);
+    write_samples_to_output_with_plan(output, samples, plan);
+}
+
+#[derive(Clone, Copy)]
+enum OutputDecodePlan {
+    Float32,
+    Pcm16,
+    Pcm24InLe32,
+    Pcm32,
+    Unsupported,
+}
+
+#[inline]
+fn output_decode_plan(
+    format: snapcast_proto::SampleFormat,
+    encoding: SampleEncoding,
+) -> OutputDecodePlan {
+    match (encoding, format.bits()) {
+        (SampleEncoding::Float32, 32) => OutputDecodePlan::Float32,
+        (SampleEncoding::PcmInt, 16) => OutputDecodePlan::Pcm16,
+        (SampleEncoding::PcmInt, 24) => OutputDecodePlan::Pcm24InLe32,
+        (SampleEncoding::PcmInt, 32) => OutputDecodePlan::Pcm32,
+        _ => OutputDecodePlan::Unsupported,
+    }
+}
+
+fn write_samples_to_output_with_plan(output: &mut [f32], samples: &[u8], plan: OutputDecodePlan) {
     #[inline]
     fn normalize_signed(sample: i32, positive_max: i32) -> f32 {
         ((sample as f64) / (positive_max as f64)).clamp(-1.0, 1.0) as f32
     }
 
-    let written = match encoding {
-        SampleEncoding::Float32 => {
+    let written = match plan {
+        OutputDecodePlan::Float32 => {
             let mut written = 0usize;
             for (dst, chunk) in output.iter_mut().zip(samples.as_chunks::<4>().0.iter()) {
                 *dst = f32::from_le_bytes(*chunk);
@@ -991,42 +1023,40 @@ fn write_samples_to_output(
             }
             written
         }
-        SampleEncoding::PcmInt => match format.bits() {
-            16 => {
-                let mut written = 0usize;
-                for (dst, chunk) in output.iter_mut().zip(samples.as_chunks::<2>().0.iter()) {
-                    *dst = normalize_signed(
-                        i16::from_le_bytes([chunk[0], chunk[1]]) as i32,
-                        i16::MAX as i32,
-                    );
-                    written += 1;
-                }
-                written
+        OutputDecodePlan::Pcm16 => {
+            let mut written = 0usize;
+            for (dst, chunk) in output.iter_mut().zip(samples.as_chunks::<2>().0.iter()) {
+                *dst = normalize_signed(
+                    i16::from_le_bytes([chunk[0], chunk[1]]) as i32,
+                    i16::MAX as i32,
+                );
+                written += 1;
             }
-            24 => {
-                let mut written = 0usize;
-                for (dst, chunk) in output.iter_mut().zip(samples.as_chunks::<4>().0.iter()) {
-                    *dst = normalize_signed(
-                        pcm24_from_padded_le_bytes(*chunk),
-                        snapcast_proto::PCM_24BIT_MAX as i32,
-                    );
-                    written += 1;
-                }
-                written
+            written
+        }
+        OutputDecodePlan::Pcm24InLe32 => {
+            let mut written = 0usize;
+            for (dst, chunk) in output.iter_mut().zip(samples.as_chunks::<4>().0.iter()) {
+                *dst = normalize_signed(
+                    pcm24_from_padded_le_bytes(*chunk),
+                    snapcast_proto::PCM_24BIT_MAX as i32,
+                );
+                written += 1;
             }
-            32 => {
-                let mut written = 0usize;
-                for (dst, chunk) in output.iter_mut().zip(samples.as_chunks::<4>().0.iter()) {
-                    *dst = normalize_signed(i32::from_le_bytes(*chunk), i32::MAX);
-                    written += 1;
-                }
-                written
+            written
+        }
+        OutputDecodePlan::Pcm32 => {
+            let mut written = 0usize;
+            for (dst, chunk) in output.iter_mut().zip(samples.as_chunks::<4>().0.iter()) {
+                *dst = normalize_signed(i32::from_le_bytes(*chunk), i32::MAX);
+                written += 1;
             }
-            _ => {
-                output.fill(0.0);
-                return;
-            }
-        },
+            written
+        }
+        OutputDecodePlan::Unsupported => {
+            output.fill(0.0);
+            return;
+        }
     };
 
     if written < output.len() {

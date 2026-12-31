@@ -37,6 +37,11 @@ struct IncomingPayload {
 }
 
 impl FrameReader {
+    fn reset(&mut self) {
+        self.header_read = 0;
+        self.payload = None;
+    }
+
     async fn read_frame(
         &mut self,
         reader: &mut (impl AsyncReadExt + Unpin),
@@ -222,7 +227,7 @@ impl TcpConnection {
             host: host.to_string(),
             port,
             reader: FrameReader::default(),
-            buffered: VecDeque::new(),
+            buffered: VecDeque::with_capacity(MAX_BUFFERED_MESSAGES),
             next_id: 1,
         }
     }
@@ -241,7 +246,7 @@ impl TcpConnection {
     /// Close the connection.
     pub fn disconnect(&mut self) {
         self.stream = None;
-        self.reader = FrameReader::default();
+        self.reader.reset();
         self.buffered.clear();
     }
 
@@ -293,11 +298,11 @@ impl TcpConnection {
             let id = self.next_request_id();
             self.send_with_id(msg_type, payload, id).await?;
             loop {
-                self.ensure_backlog_space()?;
                 let msg = self.recv_from_stream().await?;
                 if msg.base.refers_to == id {
                     return Ok(msg);
                 }
+                self.ensure_backlog_space()?;
                 self.buffered.push_back(msg);
             }
         })
@@ -328,7 +333,7 @@ impl TcpConnection {
         let result = self.reader.read_frame(stream).await;
         if result.is_err() {
             self.stream = None;
-            self.reader = FrameReader::default();
+            self.reader.reset();
         }
         result
     }
@@ -486,6 +491,18 @@ mod tests {
         assert!(conn.stream.is_none());
         assert_eq!(conn.host, "localhost");
         assert_eq!(conn.port, 1704);
+        assert!(conn.buffered.capacity() >= MAX_BUFFERED_MESSAGES);
+    }
+
+    #[test]
+    fn disconnect_preserves_frame_reader_capacity() {
+        let mut conn = TcpConnection::new("localhost", 1704);
+        conn.reader.payload_buf.resize(1024, 0);
+        let cap = conn.reader.payload_buf.capacity();
+        conn.disconnect();
+        assert!(conn.reader.payload_buf.capacity() >= cap);
+        assert_eq!(conn.reader.header_read, 0);
+        assert!(conn.reader.payload.is_none());
     }
 
     #[tokio::test]

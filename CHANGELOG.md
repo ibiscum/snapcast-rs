@@ -5,11 +5,39 @@
 ### Bug Fixes
 
 * **snapclient-rs:** forward `flac-rusty-decode` as a first-class `snapclient-rs` feature (`snapclient-rs/flac-rusty-decode` -> `snapcast-client/flac-rusty-decode`) and include `feature=flac-rusty-decode` in `snapclient-rs -V` compile-time option reporting
+* **snapcast-client:** emit per-second stream stats debug logs under target `snapcast_client::stream` (instead of `Stats`) so `--logfilter "*:info,snapcast_client::stream:debug"` works as documented
+
+### Performance Improvements
+
+* **snapcast-client:** reduce FLAC decoder hot-path overhead by specializing 8-bit PCM normalization, avoiding per-sample output appends in the `rusty_flac` backend via pre-sized chunk writes, and eliminating redundant buffered-input clones on pending-frame retry paths
+* **snapcast-client:** reduce connection-path allocation churn by preserving `FrameReader` payload-buffer capacity across disconnect/error resets, pre-sizing the buffered-message queue to backlog limits, and removing one redundant backlog-capacity check in `send_request`'s receive loop
+* **snapcast-client:** reduce controller hot-path overhead by reserving audio-channel capacity before sample conversion (`try_reserve`) to avoid wasted conversion on full queues, rewriting `samples_to_f32` conversion loops to pre-sized direct writes (instead of iterator `collect()` chains), and trimming one redundant clone in `Hello` construction
+* **snapcast-client:** reduce drift-buffer hot-path overhead in `DoubleBuffer` by reusing an internal scratch vector for median/centered-mean calculations (instead of per-call allocation), adding direct fast paths for 1-/2-element buffers, and tightening full-buffer eviction checks to exact-capacity matches
+* **snapcast-client:** reduce `SnapClient` setup/runtime overhead by moving one-shot `ClientConfig`/event/audio senders into `run()` (instead of cloning) and reusing a test payload scratch buffer in TCP frame-header helpers to avoid per-frame temporary allocations
+* **snapcast-client/resampler:** reduce hot-path overhead by caching decode metadata (`sample_size`, `frame_size`, decode mode) at construction, tightening interleaved decode loops with fixed-size chunk iterators, removing a redundant bridge scratch-size branch in `process_available`, and pre-reserving pop-buffer growth in `pop_output_f32`
+* **snapcast-client/stream:** reduce playback-loop overhead by caching nominal sample rate as `f64` for correction math, pre-sizing the chunk queue for bursty delivery, tightening ±1 frame-correction copy paths with precomputed byte offsets, and short-circuiting silence fill on empty output slices
+* **snapcast-client/time-provider:** reduce sync-update overhead by replacing internal atomic diff storage with plain `i64` under `&mut self`, precomputing microsecond float bounds for ms→usec conversion, and simplifying median-update assignments/reset reads
+* **snapclient-rs/player:** reduce playback hot-loop overhead by precomputing sample-decode plans per backend run (instead of per-callback format branching), trimming extra stream-lock acquisition before resampler fill paths, and preallocating playback-resampler input blocks from known `input_frames` sizing
+* **snapclient-rs/cli:** reduce CLI setup overhead by avoiding lowercase-allocation for mixer-mode parsing (`eq_ignore_ascii_case`), pre-sizing compile-option collection, using direct `into()` for static server defaults, and trimming a few URL/port parse error-path formatting allocations
+* **snapclient-rs/logging:** reduce logging setup/filter overhead by building log directives in one string pass (instead of collect+join), simplifying case-insensitive tag normalization via one optional lowercase pass plus table match, and factoring sink initialization through a shared writer helper
+* **snapclient-rs/main:** reduce startup/shutdown allocation churn by returning borrowed mixer-spec strings for non-hardware modes, reusing a single status-format buffer for Linux volume notifications, moving encryption PSK out of CLI state without cloning, and waiting for the event-handler task during shutdown
+* **snapclient-rs/mixer:** reduce mixer-path overhead by parsing mode names case-insensitively without lowercase allocation, caching ALSA mixer/control metadata in the hardware backend, and skipping redundant hardware writes when volume/mute state is unchanged
 
 ### Documentation
 
 * **systemd docs:** switch `snapclient-rs` unit `ExecStart` examples to safe environment expansion form (`$SNAPCLIENT_SERVER_URL $SNAPCLIENT_ARGS`) to avoid passing all CLI flags as one argument token
 * **snapclient buffers:** add `docs/snapclient-buffers.md` with an implementation-grounded explanation of stream buffers, `--latency` behavior, hard/soft sync thresholds, and Mermaid state/sequence diagrams for interpreting `Hard sync` log entries; plus a Raspberry Pi jitter-minimization section with concrete verification/tuning commands, a 3-command `pmap`/`smaps_rollup`/`ps` memory split mini-check with findings/recommendations guidance, and an English "Post-hw A/B next steps" section for system-level jitter reduction after `plughw` vs `hw` validation
+* **wifi tuning:** add `scripts/wifi-band-switch.pl` to switch a Wi-Fi client between 2.4 GHz and 5 GHz APs for one SSID via `nmcli`, and document usage in `docs/snapclient-buffers.md`
+* **wifi tuning:** add explicit recommendation/command in `docs/snapclient-buffers.md` to switch back to 2.4 GHz when 5 GHz is unstable at the client location
+* **wifi tuning:** document a one-liner in `docs/snapclient-buffers.md` to print the currently connected SSID via `nmcli`
+* **wifi tuning:** adapt `scripts/wifi-band-switch.pl` for ifupdown/systemd-style setups by switching AP band selection to `wpa_cli` (instead of NetworkManager `nmcli`), and update `docs/snapclient-buffers.md` with `wpa_cli` SSID lookup plus `--ssid`-optional usage
+* **wifi tuning:** add a tiny `--list` fallback in `scripts/wifi-band-switch.pl` for limited scan permissions by using cached `wpa_cli` results and `iw` current-link data when active scan triggering fails
+* **wifi tuning:** restore and document WLAN interface-name discovery (`iw dev | awk '$1=="Interface"{print $2}'`) in `docs/snapclient-buffers.md` before SSID lookup
+* **wifi tuning:** refine the SSID lookup command in `docs/snapclient-buffers.md` to support a `BAND` option (`5` or `2.4`) and list matching SSIDs from `wpa_cli scan_results`
+* **wifi tuning:** make the SSID-by-band command in `docs/snapclient-buffers.md` robust by parsing `wpa_cli scan_results` as tab-separated output and add a direct `iw dev <iface> link` fallback to verify current SSID/frequency
+* **snapclient buffers:** add a manual `RUST_LOG` run command in `docs/snapclient-buffers.md` for `hw:CARD=PCH,DEV=0` debugging (`snapcast_client::stream=debug`, `snapclient_rs::player=debug`) after stopping the system service
+* **snapclient buffers:** add explicit post-run next steps in `docs/snapclient-buffers.md` for same-device `hw` validation (RT scheduling with `chrt`, `/proc/asound` status watch, and `dmesg`/journal warning capture)
+* **snapclient buffers:** add higher RT-priority troubleshooting commands in `docs/snapclient-buffers.md` (example `chrt -f 75` plus `chrt -p` verification)
 
 ## [0.19.0-ibiscum.3]
 

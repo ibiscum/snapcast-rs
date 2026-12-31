@@ -131,7 +131,7 @@ impl Cli {
             None => {
                 if self.host.is_some() || self.port.is_some() {
                     let mut server = ServerSettings {
-                        scheme: snapcast_proto::SCHEME_TCP.to_string(),
+                        scheme: snapcast_proto::SCHEME_TCP.into(),
                         host: String::new(),
                         port: snapcast_proto::DEFAULT_STREAM_PORT,
                         ..ServerSettings::default()
@@ -149,7 +149,7 @@ impl Cli {
                         None => {
                             #[cfg(feature = "mdns")]
                             {
-                                "_snapcast._tcp".to_string()
+                                "_snapcast._tcp".into()
                             }
                             #[cfg(not(feature = "mdns"))]
                             {
@@ -214,12 +214,16 @@ impl Cli {
             .split_once(':')
             .map(|(m, p)| (m.trim(), p.trim().to_string()))
             .unwrap_or((mixer, String::new()));
-        let mixer_mode = match mixer_mode_str.to_ascii_lowercase().as_str() {
-            "software" => MixerMode::Software,
-            "hardware" => MixerMode::Hardware,
-            "script" => MixerMode::Script,
-            "none" => MixerMode::None,
-            _ => bail!("unknown mixer mode: {mixer_mode_str}"),
+        let mixer_mode = if mixer_mode_str.eq_ignore_ascii_case("software") {
+            MixerMode::Software
+        } else if mixer_mode_str.eq_ignore_ascii_case("hardware") {
+            MixerMode::Hardware
+        } else if mixer_mode_str.eq_ignore_ascii_case("script") {
+            MixerMode::Script
+        } else if mixer_mode_str.eq_ignore_ascii_case("none") {
+            MixerMode::None
+        } else {
+            bail!("unknown mixer mode: {mixer_mode_str}");
         };
 
         #[cfg(unix)]
@@ -300,7 +304,7 @@ fn version_with_compile_options() -> String {
 }
 
 fn compile_time_options() -> Vec<&'static str> {
-    let mut options = Vec::new();
+    let mut options = Vec::with_capacity(10);
     #[cfg(feature = "mdns")]
     options.push("feature=mdns");
     #[cfg(feature = "f32lz4")]
@@ -327,8 +331,8 @@ fn compile_time_options() -> Vec<&'static str> {
 #[cfg(feature = "mdns")]
 fn default_server_settings() -> ServerSettings {
     ServerSettings {
-        scheme: snapcast_proto::SCHEME_TCP.to_string(),
-        host: "_snapcast._tcp".to_string(),
+        scheme: snapcast_proto::SCHEME_TCP.into(),
+        host: "_snapcast._tcp".into(),
         port: snapcast_proto::DEFAULT_STREAM_PORT,
         ..ServerSettings::default()
     }
@@ -338,9 +342,9 @@ fn default_server_settings() -> ServerSettings {
 fn parse_url(url: &str) -> Result<ServerSettings> {
     let mut settings = ServerSettings::default();
 
-    let (scheme, rest) = url
-        .split_once("://")
-        .with_context(|| format!("invalid URL, expected <scheme>://<host>[:port]: {url}"))?;
+    let Some((scheme, rest)) = url.split_once("://") else {
+        bail!("invalid URL, expected <scheme>://<host>[:port]: {url}");
+    };
 
     let default_port = match scheme {
         snapcast_proto::SCHEME_TCP | snapcast_proto::SCHEME_WS | snapcast_proto::SCHEME_WSS => {
@@ -410,9 +414,9 @@ fn parse_host_port(input: &str, default_port: u16) -> Result<(String, u16)> {
         let port = if tail.is_empty() {
             default_port
         } else {
-            let port_str = tail
-                .strip_prefix(':')
-                .with_context(|| format!("invalid IPv6 host suffix: {tail}"))?;
+            let Some(port_str) = tail.strip_prefix(':') else {
+                bail!("invalid IPv6 host suffix: {tail}");
+            };
             parse_port_or_default(port_str, default_port)?
         };
         return Ok((host.to_string(), port));
@@ -447,7 +451,7 @@ fn parse_port(port_str: &str) -> Result<u16> {
     anyhow::ensure!(!port_str.is_empty(), "missing port");
     let port: u16 = port_str
         .parse()
-        .with_context(|| format!("invalid port: {port_str}"))?;
+        .map_err(|_| anyhow::anyhow!("invalid port: {port_str}"))?;
     anyhow::ensure!(port != 0, "invalid port: {port_str}");
     Ok(port)
 }

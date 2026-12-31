@@ -4,7 +4,6 @@
 //! latency pairs, computes the clock difference via a median buffer, and provides
 //! `diff_to_server_usec()` — the estimated server/client clock offset.
 
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use snapcast_proto::Timeval;
@@ -12,11 +11,14 @@ use snapcast_proto::Timeval;
 use crate::double_buffer::DoubleBuffer;
 
 const SYNC_HISTORY_EXPIRY: Duration = Duration::from_secs(60);
+const MIN_USEC_F64: f64 = i64::MIN as f64;
+// The positive bound is exclusive: i64::MAX rounds to 2^63 in f64.
+const MAX_USEC_EXCLUSIVE_F64: f64 = -(i64::MIN as f64);
 
 /// Provides the estimated server time based on time sync messages.
 pub struct TimeProvider {
     diff_buffer: DoubleBuffer,
-    diff_to_server_usec: AtomicI64,
+    diff_to_server_usec: i64,
     last_sync: Option<Instant>,
 }
 
@@ -31,7 +33,7 @@ impl TimeProvider {
     pub fn new() -> Self {
         Self {
             diff_buffer: DoubleBuffer::new(200),
-            diff_to_server_usec: AtomicI64::new(0),
+            diff_to_server_usec: 0,
             last_sync: None,
         }
     }
@@ -63,10 +65,7 @@ impl TimeProvider {
         }
 
         let truncated = usec.trunc();
-        // The positive bound is exclusive: i64::MAX rounds to 2^63 in f64.
-        let min_usec = i64::MIN as f64;
-        let max_usec_exclusive = -min_usec;
-        if truncated < min_usec || truncated >= max_usec_exclusive {
+        if !(MIN_USEC_F64..MAX_USEC_EXCLUSIVE_F64).contains(&truncated) {
             return None;
         }
 
@@ -93,20 +92,20 @@ impl TimeProvider {
         } else {
             self.diff_buffer.median_simple()
         };
-        if median != self.diff_to_server_usec.load(Ordering::Relaxed) {
-            self.diff_to_server_usec.store(median, Ordering::Relaxed);
+        if median != self.diff_to_server_usec {
+            self.diff_to_server_usec = median;
         }
     }
 
     pub(crate) fn reset(&mut self) {
         self.diff_buffer.clear();
         self.last_sync = None;
-        self.diff_to_server_usec.store(0, Ordering::Relaxed);
+        self.diff_to_server_usec = 0;
     }
 
     /// Get the current diff to server in microseconds.
     pub fn diff_to_server_usec(&self) -> i64 {
-        self.diff_to_server_usec.load(Ordering::Relaxed)
+        self.diff_to_server_usec
     }
 }
 

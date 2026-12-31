@@ -1,6 +1,8 @@
 //! Volume mixer — software (PCM scaling) or hardware (ALSA control).
 
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// Shared volume state for the software mixer.
@@ -33,7 +35,11 @@ pub enum Mixer {
     Software(Arc<VolumeState>),
     /// ALSA hardware mixer control (Linux only).
     #[cfg(target_os = "linux")]
-    Hardware { control: String, index: u32 },
+    Hardware {
+        control: String,
+        index: u32,
+        backend: HardwareBackend,
+    },
     /// No volume control.
     None,
 }
@@ -46,24 +52,27 @@ impl Mixer {
         #[allow(unused_variables)]
         let (mode, param) = raw.split_once(':').unwrap_or((raw, ""));
         let mode = mode.trim();
-        let mode_lower = mode.to_ascii_lowercase();
         let param = param.trim();
-        let mixer = match mode_lower.as_str() {
-            "software" | "" => Mixer::Software(volume.clone()),
+        let mixer = match () {
+            _ if mode.is_empty() || mode.eq_ignore_ascii_case("software") => {
+                Mixer::Software(volume.clone())
+            }
             #[cfg(target_os = "linux")]
-            "hardware" => hardware_or_software(param, &volume, alsa_playback_controls()),
+            _ if mode.eq_ignore_ascii_case("hardware") => {
+                hardware_or_software(param, &volume, alsa_playback_controls())
+            }
             #[cfg(not(target_os = "linux"))]
-            "hardware" => {
+            _ if mode.eq_ignore_ascii_case("hardware") => {
                 tracing::warn!("Hardware mixer not supported on this platform, using software");
                 Mixer::Software(volume.clone())
             }
-            "script" => {
+            _ if mode.eq_ignore_ascii_case("script") => {
                 tracing::warn!(
                     "Script mixer mode is not implemented in snapclient-rs, using software"
                 );
                 Mixer::Software(volume.clone())
             }
-            "none" => Mixer::None,
+            _ if mode.eq_ignore_ascii_case("none") => Mixer::None,
             _ => {
                 tracing::warn!(mode, "Unknown mixer mode, using software");
                 Mixer::Software(volume.clone())
@@ -81,8 +90,12 @@ impl Mixer {
                 vol.muted.store(muted, Ordering::Relaxed);
             }
             #[cfg(target_os = "linux")]
-            Mixer::Hardware { control, index } => {
-                set_alsa_volume(control, *index, percent, muted);
+            Mixer::Hardware {
+                control,
+                index,
+                backend,
+            } => {
+                set_alsa_volume(control, *index, backend, percent, muted);
             }
             Mixer::None => {}
         }
@@ -90,33 +103,120 @@ impl Mixer {
 }
 
 #[cfg(target_os = "linux")]
-fn set_alsa_volume(control: &str, index: u32, percent: u8, muted: bool) {
+pub(crate) struct HardwareBackend {
+    state: Mutex<Option<HardwareState>>,
+    applied: AtomicBool,
+    last_percent: AtomicU8,
+    last_muted: AtomicBool,
+}
+
+#[cfg(target_os = "linux")]
+struct HardwareState {
+    mixer: alsa::mixer::Mixer,
+    min: i64,
+    max: i64,
+    has_playback_switch: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl HardwareBackend {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(None),
+            applied: AtomicBool::new(false),
+            last_percent: AtomicU8::new(0),
+            last_muted: AtomicBool::new(false),
+        }
+    }
+
+    fn ensure_state<'a>(
+        &'a self,
+        control: &str,
+        index: u32,
+    ) -> anyhow::Result<std::sync::MutexGuard<'a, Option<HardwareState>>> {
+        use alsa::mixer::{Mixer, SelemId};
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("ALSA hardware state mutex poisoned"))?;
+        if state.is_none() {
+            let mixer = Mixer::new("default", false)?;
+            let selem_id = SelemId::new(control, index);
+            let selem = mixer
+                .find_selem(&selem_id)
+                .ok_or_else(|| anyhow::anyhow!("ALSA control '{control}' not found"))?;
+            anyhow::ensure!(
+                selem.has_playback_volume(),
+                "ALSA control '{control}' does not have playback volume"
+            );
+            let (min, max) = selem.get_playback_volume_range();
+            let has_playback_switch = selem.has_playback_switch();
+            *state = Some(HardwareState {
+                mixer,
+                min,
+                max,
+                has_playback_switch,
+            });
+        }
+        Ok(state)
+    }
+
+    fn update_last_applied(&self, percent: u8, muted: bool) {
+        self.last_percent.store(percent, Ordering::Relaxed);
+        self.last_muted.store(muted, Ordering::Relaxed);
+        self.applied.store(true, Ordering::Relaxed);
+    }
+
+    fn is_unchanged(&self, percent: u8, muted: bool) -> bool {
+        self.applied.load(Ordering::Relaxed)
+            && self.last_percent.load(Ordering::Relaxed) == percent
+            && self.last_muted.load(Ordering::Relaxed) == muted
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn set_alsa_volume(control: &str, index: u32, backend: &HardwareBackend, percent: u8, muted: bool) {
+    if backend.is_unchanged(percent, muted) {
+        tracing::trace!(
+            control,
+            index,
+            percent,
+            muted,
+            "Skipping unchanged hardware volume"
+        );
+        return;
+    }
     let vol = if muted { 0 } else { percent };
-    if let Err(e) = set_alsa_volume_inner(control, index, vol) {
+    if let Err(e) = set_alsa_volume_inner(control, index, backend, vol) {
         tracing::warn!(control, index, error = %e, "Failed to set ALSA volume");
     } else {
+        backend.update_last_applied(percent, muted);
         tracing::debug!(control, percent, muted, "Hardware volume set");
     }
 }
 
 #[cfg(target_os = "linux")]
-fn set_alsa_volume_inner(control: &str, index: u32, percent: u8) -> anyhow::Result<()> {
-    use alsa::mixer::{Mixer, SelemId};
-    let mixer = Mixer::new("default", false)?;
+fn set_alsa_volume_inner(
+    control: &str,
+    index: u32,
+    backend: &HardwareBackend,
+    percent: u8,
+) -> anyhow::Result<()> {
+    use alsa::mixer::SelemId;
+    let state = backend.ensure_state(control, index)?;
+    let state = state
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("ALSA hardware state missing after initialization"))?;
     let selem_id = SelemId::new(control, index);
-    let selem = mixer
+    let selem = state
+        .mixer
         .find_selem(&selem_id)
         .ok_or_else(|| anyhow::anyhow!("ALSA control '{control}' not found"))?;
-    anyhow::ensure!(
-        selem.has_playback_volume(),
-        "ALSA control '{control}' does not have playback volume"
-    );
-    let (min, max) = selem.get_playback_volume_range();
     // Perceptual volume curve (cubic) — approximates perceived loudness.
     let curved = perceptual_volume_curve(percent);
-    let vol = min + ((max - min) as f64 * curved) as i64;
+    let vol = state.min + ((state.max - state.min) as f64 * curved) as i64;
     selem.set_playback_volume_all(vol)?;
-    if selem.has_playback_switch() {
+    if state.has_playback_switch {
         selem.set_playback_switch_all(if percent == 0 { 0 } else { 1 })?;
     }
     Ok(())
@@ -172,6 +272,7 @@ fn hardware_or_software(
                 return Mixer::Hardware {
                     control: control.clone(),
                     index: *index,
+                    backend: HardwareBackend::new(),
                 };
             }
             tracing::warn!(requested, available = ?controls, "No matching ALSA playback volume control, using software");
@@ -198,9 +299,9 @@ mod tests {
             ])
         };
         let mixer = hardware_or_software("", &volume, controls());
-        assert!(matches!(mixer, Mixer::Hardware { control, index: 1 } if control == "Master"));
+        assert!(matches!(mixer, Mixer::Hardware { control, index: 1, .. } if control == "Master"));
         let mixer = hardware_or_software("pCm", &volume, controls());
-        assert!(matches!(mixer, Mixer::Hardware { control, index: 0 } if control == "PCM"));
+        assert!(matches!(mixer, Mixer::Hardware { control, index: 0, .. } if control == "PCM"));
     }
 
     #[cfg(target_os = "linux")]
@@ -213,7 +314,7 @@ mod tests {
             ("pcm".into(), 0),
         ]);
         let mixer = hardware_or_software("", &volume, controls);
-        assert!(matches!(mixer, Mixer::Hardware { control, index: 0 } if control == "speaker"));
+        assert!(matches!(mixer, Mixer::Hardware { control, index: 0, .. } if control == "speaker"));
     }
 
     #[cfg(target_os = "linux")]
@@ -222,7 +323,7 @@ mod tests {
         let volume = VolumeState::new();
         let controls = Ok(vec![("digital".into(), 0), ("pcm".into(), 0)]);
         let mixer = hardware_or_software("", &volume, controls);
-        assert!(matches!(mixer, Mixer::Hardware { control, index: 0 } if control == "digital"));
+        assert!(matches!(mixer, Mixer::Hardware { control, index: 0, .. } if control == "digital"));
     }
 
     #[cfg(target_os = "linux")]
