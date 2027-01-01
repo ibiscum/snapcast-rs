@@ -3,6 +3,7 @@ mod config;
 mod control;
 mod http;
 mod jsonrpc;
+mod logging;
 mod notify;
 mod stream;
 
@@ -175,9 +176,7 @@ fn compute_stream_chunk_frames(
 fn main() -> anyhow::Result<()> {
     let cli = parse_cli_with_build_info();
 
-    tracing_subscriber::fmt()
-        .with_env_filter(&cli.logfilter)
-        .init();
+    logging::init_logging(&cli.logfilter)?;
 
     // Load config file, then merge CLI overrides
     #[cfg(feature = "mdns")]

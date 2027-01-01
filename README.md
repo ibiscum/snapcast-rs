@@ -71,7 +71,9 @@ After=pipewire.service pipewire-pulse.service wireplumber.service network-online
 
 [Service]
 Type=simple
+Environment="RUST_LOG=info"
 ExecStart=/usr/local/bin/snapclient-rs tcp://192.168.1.50:1704
+StandardError=journal
 Restart=on-failure
 RestartSec=2
 

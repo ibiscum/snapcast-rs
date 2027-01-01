@@ -168,7 +168,7 @@ Example `/etc/default/snapclient-rs`:
 
 ```bash
 SNAPCLIENT_SERVER_URL="tcp://127.0.0.1:1704"
-SNAPCLIENT_ARGS="--soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital --logsink system"
+SNAPCLIENT_ARGS="--soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital"
 # Optional with encryption feature/build:
 # SNAPCLIENT_ARGS="$SNAPCLIENT_ARGS --encryption-psk=...secret..."
 # Optional explicit ALSA mixer control:
@@ -190,7 +190,9 @@ After=network-online.target pipewire.service pipewire-pulse.service wireplumber.
 [Service]
 Type=simple
 EnvironmentFile=-%h/.config/snapclient-rs/env
+Environment="RUST_LOG=info"
 ExecStart=/usr/local/bin/snapclient-rs $SNAPCLIENT_SERVER_URL $SNAPCLIENT_ARGS
+StandardError=journal
 Restart=always
 RestartSec=2
 
@@ -213,6 +215,8 @@ User env file example `~/.config/snapclient-rs/env`:
 ```bash
 SNAPCLIENT_SERVER_URL=tcp://192.168.1.50:1704
 SNAPCLIENT_ARGS=--soundcard default --latency 60 --mixer hardware
+# Optional log level/filter override:
+# RUST_LOG=info,snapcast_client::stream=debug
 ```
 
 Enable boot start for user manager:

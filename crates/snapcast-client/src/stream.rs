@@ -659,6 +659,37 @@ fn read_next_impl(
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "manual release-mode benchmark"]
+    fn benchmark_stream_reads() {
+        use std::hint::black_box;
+        for correction in [-1, 0, 1] {
+            let format = SampleFormat::new(48_000, 16, 2);
+            let mut stream = Stream::new(format);
+            let mut output = vec![0; 960 * 4];
+            let fixture = vec![0x35; 961 * 4];
+            stream.current = Some(PcmChunk::new(
+                Timeval { sec: 100, usec: 0 },
+                fixture,
+                format,
+            ));
+            assert_eq!(
+                stream.read_with_correction(&mut output, 960, correction),
+                Some(100_000_000)
+            );
+            assert_eq!(output, vec![0x35; 960 * 4]);
+            crate::bench_support::measure(
+                &format!("stream/read/correction-{correction}"),
+                20_000,
+                || {
+                    stream.current.as_mut().unwrap().read_pos = 0;
+                    black_box(stream.read_with_correction(black_box(&mut output), 960, correction));
+                    black_box(&output);
+                },
+            );
+        }
+    }
+
     fn fmt() -> SampleFormat {
         SampleFormat::new(48000, 16, 2)
     }

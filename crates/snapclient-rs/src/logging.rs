@@ -1,50 +1,8 @@
-//! Logging setup — wires `--logsink` and `--logfilter` into tracing.
-//!
-//! Sink options: `stdout`, `stderr`, `null`, `system` (alias for `stderr`), `file:<path>`
-//! Filter format: `<tag>:<level>[,<tag>:<level>]*`
-//!   - tag: `*` (all) or a module name like `Stream`, `Controller`
-//!   - level: trace, debug, info, notice, warning, error, fatal
-
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::borrow::Cow;
 use tracing::level_filters::LevelFilter;
-use tracing_subscriber::EnvFilter;
-use tracing_subscriber::fmt::MakeWriter;
-
-/// Convert snapcast-style log filter to tracing EnvFilter syntax.
-///
-/// Snapcast: `*:info,Stream:debug` → tracing: `info,snapcast_client::stream=debug`
-fn convert_filter(filter: &str) -> Result<String> {
-    let mut directives = String::new();
-    for part in filter
-        .split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-    {
-        let directive = {
-            let (tag, level) = part
-                .rsplit_once(':')
-                .map_or(("*", part), |(tag, level)| (tag.trim(), level.trim()));
-            anyhow::ensure!(!tag.is_empty(), "invalid empty log tag in '{part}'");
-            let level = normalized_level(level);
-            level
-                .parse::<LevelFilter>()
-                .with_context(|| format!("invalid log level for tag '{tag}': {level}"))?;
-
-            if tag == "*" {
-                level.to_string()
-            } else {
-                let module = normalize_tag(tag);
-                format!("{module}={level}")
-            }
-        };
-        if !directives.is_empty() {
-            directives.push(',');
-        }
-        directives.push_str(&directive);
-    }
-    Ok(directives)
-}
+use tracing_subscriber::prelude::*;
+use tracing_subscriber::{EnvFilter, Registry};
 
 fn normalized_level(level: &str) -> Cow<'_, str> {
     if level.eq_ignore_ascii_case("fatal") {
@@ -82,55 +40,73 @@ fn normalize_tag(tag: &str) -> &str {
     }
 }
 
-fn init_with_writer<W>(env_filter: EnvFilter, writer: W, ansi: bool)
-where
-    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
-{
-    tracing_subscriber::fmt()
-        .with_env_filter(env_filter)
-        .with_writer(writer)
-        .with_ansi(ansi)
-        .init();
-}
+fn convert_filter(filter: &str) -> Result<String> {
+    let mut directives = String::new();
+    for part in filter
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        let (tag, level) = part
+            .rsplit_once(':')
+            .map_or(("*", part), |(tag, level)| (tag.trim(), level.trim()));
+        anyhow::ensure!(!tag.is_empty(), "invalid empty log tag in '{part}'");
 
-/// Initialize logging from CLI options.
-///
-/// A nonblank `RUST_LOG` overrides the provided filter. Invalid filters are errors.
-pub(crate) fn init(sink: &str, filter: &str) -> Result<()> {
-    let sink = sink.trim();
-    let env_filter = match std::env::var("RUST_LOG") {
-        Ok(value) if !value.trim().is_empty() => {
-            EnvFilter::try_new(value.trim()).context("invalid RUST_LOG filter")?
-        }
-        Ok(_) | Err(std::env::VarError::NotPresent) => {
-            EnvFilter::try_new(convert_filter(filter)?).context("invalid --logfilter")?
-        }
-        Err(error) => return Err(error).context("could not read RUST_LOG"),
-    };
+        let level = normalized_level(level);
+        level
+            .parse::<LevelFilter>()
+            .with_context(|| format!("invalid log level for tag '{tag}': {level}"))?;
 
-    match sink {
-        "null" => init_with_writer(env_filter, std::io::sink, true),
-        "stdout" => init_with_writer(env_filter, std::io::stdout, true),
-        "stderr" | "system" => init_with_writer(env_filter, std::io::stderr, true),
-        s if s.starts_with("file:") => {
-            let path = s[5..].trim();
-            anyhow::ensure!(
-                !path.is_empty(),
-                "invalid log sink: file:<path> requires a non-empty path"
-            );
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .map_err(|e| anyhow::anyhow!("failed to open log file {path}: {e}"))?;
-            init_with_writer(env_filter, file, false);
+        if !directives.is_empty() {
+            directives.push(',');
         }
-        other => {
-            bail!("invalid log sink: {other} (expected stdout|stderr|null|system|file:<path>)")
+        if tag == "*" {
+            directives.push_str(&level);
+        } else {
+            directives.push_str(normalize_tag(tag));
+            directives.push('=');
+            directives.push_str(&level);
         }
     }
+    Ok(directives)
+}
 
-    Ok(())
+fn env_filter(cli_filter: &str) -> Result<EnvFilter> {
+    match std::env::var("RUST_LOG") {
+        Ok(value) if !value.trim().is_empty() => {
+            EnvFilter::try_new(value.trim()).context("invalid RUST_LOG filter")
+        }
+        Ok(_) | Err(std::env::VarError::NotPresent) => {
+            let fallback = if cli_filter.trim().is_empty() {
+                "info".to_string()
+            } else {
+                convert_filter(cli_filter)?
+            };
+            EnvFilter::try_new(fallback).context("invalid log filter")
+        }
+        Err(error) => Err(error).context("could not read RUST_LOG"),
+    }
+}
+
+pub(crate) fn init_logging(cli_filter: &str) -> Result<()> {
+    tracing_log::LogTracer::init().context("failed to install log compatibility bridge")?;
+    let filter = env_filter(cli_filter)?;
+    let fmt_layer = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .without_time()
+        .with_ansi(false);
+    let subscriber = Registry::default().with(filter);
+
+    match tracing_journald::layer() {
+        Ok(layer) => subscriber
+            .with(layer)
+            .try_init()
+            .context("failed to initialize journald tracing subscriber"),
+        Err(_) => subscriber
+            .with(fmt_layer)
+            .try_init()
+            .context("failed to initialize fallback tracing subscriber"),
+    }
 }
 
 #[cfg(test)]
@@ -209,133 +185,5 @@ mod tests {
     fn convert_filter_rejects_empty_log_tag() {
         let err = convert_filter(":info").unwrap_err().to_string();
         assert!(err.contains("invalid empty log tag"));
-    }
-
-    #[test]
-    fn logging_probe() -> Result<()> {
-        if let Ok(sink) = std::env::var("SNAPCLIENT_TEST_LOG_SINK") {
-            init(&sink, &std::env::var("SNAPCLIENT_TEST_LOG_FILTER")?)?;
-            tracing::info!("probe-info-event");
-            tracing::debug!(target: "snapcast_client::stream", "probe-stream-debug-event");
-            tracing::debug!(target: "snapcast_client::controller", "probe-controller-debug-event");
-        }
-        Ok(())
-    }
-
-    fn run_probe(sink: &str, filter: &str, rust_log: Option<&str>) -> std::process::Output {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .args(["--exact", "logging::tests::logging_probe", "--nocapture"])
-            .env("SNAPCLIENT_TEST_LOG_SINK", sink)
-            .env("SNAPCLIENT_TEST_LOG_FILTER", filter);
-        match rust_log {
-            Some(value) => command.env("RUST_LOG", value),
-            None => command.env_remove("RUST_LOG"),
-        };
-        command.output().unwrap()
-    }
-
-    #[test]
-    fn log_filters_select_events_and_reject_malformed_levels() {
-        let filter = "*:info,snapcast_client::stream:debug";
-        for rust_log in [None, Some(""), Some("  "), Some("warn")] {
-            let output = run_probe("stdout", filter, rust_log);
-            assert!(output.status.success(), "{output:?}");
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let cli_filter_applies = rust_log != Some("warn");
-            assert_eq!(stdout.contains("probe-info-event"), cli_filter_applies);
-            assert_eq!(
-                stdout.contains("probe-stream-debug-event"),
-                cli_filter_applies
-            );
-            assert!(!stdout.contains("probe-controller-debug-event"));
-        }
-        for (filter, rust_log, diagnostic) in [
-            ("*:bogus", None, "invalid log level for tag '*'"),
-            ("Stream:bogus", None, "invalid log level for tag 'Stream'"),
-            (":info", None, "invalid empty log tag"),
-            ("*:info", Some("stream=bogus"), "invalid RUST_LOG filter"),
-        ] {
-            let output = run_probe("stdout", filter, rust_log);
-            assert!(!output.status.success(), "{output:?}");
-            assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
-        }
-    }
-
-    #[test]
-    fn log_sinks_route_or_discard_events() {
-        for (sink, writes_stderr) in [("stderr", true), ("system", true), ("null", false)] {
-            let output = run_probe(sink, "*:info", None);
-            assert!(output.status.success(), "{output:?}");
-            assert!(!String::from_utf8_lossy(&output.stdout).contains("probe-info-event"));
-            assert_eq!(
-                String::from_utf8_lossy(&output.stderr).contains("probe-info-event"),
-                writes_stderr
-            );
-        }
-    }
-
-    #[test]
-    fn invalid_log_sinks_are_rejected_with_clear_diagnostics() {
-        for (sink, diagnostic) in [
-            ("", "invalid log sink"),
-            ("   ", "invalid log sink"),
-            ("file:", "file:<path> requires a non-empty path"),
-        ] {
-            let output = run_probe(sink, "*:info", None);
-            assert!(!output.status.success(), "{output:?}");
-            assert!(
-                String::from_utf8_lossy(&output.stderr).contains(diagnostic),
-                "{output:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn file_sink_appends_plain_text_events() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("snapclient-{}-{nonce}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("client.log");
-        let sink = format!("file:{}", path.display());
-        let first = run_probe(&sink, "*:info", None);
-        let second = run_probe(&sink, "*:info", None);
-        let contents = std::fs::read_to_string(&path);
-        let remove_file = std::fs::remove_file(&path);
-        let remove_dir = std::fs::remove_dir(&dir);
-        assert!(first.status.success(), "{first:?}");
-        assert!(second.status.success(), "{second:?}");
-        remove_file.unwrap();
-        remove_dir.unwrap();
-        let contents = contents.unwrap();
-        assert_eq!(contents.matches("probe-info-event").count(), 2);
-        assert!(!contents.contains('\x1b'));
-    }
-
-    #[test]
-    fn file_sink_trims_path_whitespace() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "snapclient-log-trim-{}-{nonce}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("client.log");
-        let sink = format!("file: {} ", path.display());
-        let output = run_probe(&sink, "*:info", None);
-        let contents = std::fs::read_to_string(&path);
-        let remove_file = std::fs::remove_file(&path);
-        let remove_dir = std::fs::remove_dir(&dir);
-        assert!(output.status.success(), "{output:?}");
-        remove_file.unwrap();
-        remove_dir.unwrap();
-        let contents = contents.unwrap();
-        assert!(contents.contains("probe-info-event"), "{contents}");
     }
 }

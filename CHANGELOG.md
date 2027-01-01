@@ -2,14 +2,23 @@
 
 ## [Unreleased]
 
+### Development
+
+* **snapcast-client:** add a deterministic in-memory FLAC decoder benchmark comparing the default and optional Rusty backends
+* **snapcast-client:** add manual release-mode benchmarks for PCM/float conversion, corrected stream reads, median filtering and clock-offset updates, and record before/after measurements in the profiling runbook
+
 ### Bug Fixes
 
 * **snapclient-rs:** forward `flac-rusty-decode` as a first-class `snapclient-rs` feature (`snapclient-rs/flac-rusty-decode` -> `snapcast-client/flac-rusty-decode`) and include `feature=flac-rusty-decode` in `snapclient-rs -V` compile-time option reporting
 * **snapcast-client:** emit per-second stream stats debug logs under target `snapcast_client::stream` (instead of `Stats`) so `--logfilter "*:info,snapcast_client::stream:debug"` works as documented
 * **snapcast-client/controller:** send `Hello` via request/response semantics (matching upstream), keep a temporary compatibility fallback for legacy servers that do not correlate `ServerSettings` to Hello via `refers_to` (planned removal after server-side legacy behavior is dropped), increase Hello timeout from 5s to 15s for slower startup conditions, and include explicit handshake-timeout context in disconnect reasons
+* **logging:** switch `snapclient-rs` and `snapserver-rs` startup logging initialization to a shared journald-first tracing setup with `RUST_LOG` defaults, `tracing-log` bridge forwarding, and stderr fallback when journald is unavailable
+* **snapclient-rs CLI:** remove `--logsink`; sink selection now comes from journald availability with stderr fallback, and runtime filtering remains controlled by `RUST_LOG`/`--logfilter`
+* **snapclient-rs/player:** remove tracing calls from real-time audio callback/write paths and replace callback-side diagnostics with atomic counters flushed periodically from a non-callback reporting thread
 
 ### Performance Improvements
 
+* **snapcast-client:** replace full sorting with boundary selection for centered median-window means, preserving rounding and duplicate handling with sorted-reference regression coverage
 * **snapcast-client:** reduce FLAC decoder hot-path overhead by specializing 8-bit PCM normalization, avoiding per-sample output appends in the `rusty_flac` backend via pre-sized chunk writes, and eliminating redundant buffered-input clones on pending-frame retry paths
 * **snapcast-client:** reduce connection-path allocation churn by preserving `FrameReader` payload-buffer capacity across disconnect/error resets, pre-sizing the buffered-message queue to backlog limits, and removing one redundant backlog-capacity check in `send_request`'s receive loop
 * **snapcast-client:** reduce controller hot-path overhead by reserving audio-channel capacity before sample conversion (`try_reserve`) to avoid wasted conversion on full queues, rewriting `samples_to_f32` conversion loops to pre-sized direct writes (instead of iterator `collect()` chains), and trimming one redundant clone in `Hello` construction
@@ -26,6 +35,10 @@
 
 ### Documentation
 
+* **client parity:** update the device-listing and `--soundcard` comparison to reflect Linux ALSA-default `--list` behavior and CPAL listing via `--player cpal`
+* **client parity:** update logging parity notes for journald-first initialization, `RUST_LOG` defaulting, and `--logsink` removal
+* **snapclient-rs CLI:** match the reference client's Linux `--list` behavior by listing ALSA PCM hints by default and listing CPAL configurations with `--player cpal --list`
+* **systemd docs:** add `Environment="RUST_LOG=info"` and `StandardError=journal` to `snapclient-rs` service examples so journald captures runtime logs and panic output
 * **systemd docs:** switch `snapclient-rs` unit `ExecStart` examples to safe environment expansion form (`$SNAPCLIENT_SERVER_URL $SNAPCLIENT_ARGS`) to avoid passing all CLI flags as one argument token
 * **snapclient buffers:** add `docs/snapclient-buffers.md` with an implementation-grounded explanation of stream buffers, `--latency` behavior, hard/soft sync thresholds, and Mermaid state/sequence diagrams for interpreting `Hard sync` log entries; plus a Raspberry Pi jitter-minimization section with concrete verification/tuning commands, a 3-command `pmap`/`smaps_rollup`/`ps` memory split mini-check with findings/recommendations guidance, and an English "Post-hw A/B next steps" section for system-level jitter reduction after `plughw` vs `hw` validation
 * **wifi tuning:** add `scripts/wifi-band-switch.pl` to switch a Wi-Fi client between 2.4 GHz and 5 GHz APs for one SSID via `nmcli`, and document usage in `docs/snapclient-buffers.md`

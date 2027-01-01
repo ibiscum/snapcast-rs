@@ -695,6 +695,40 @@ fn samples_to_f32(data: &[u8], format: SampleFormat, encoding: SampleEncoding) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "manual release-mode benchmark"]
+    fn benchmark_conversion() {
+        use std::hint::black_box;
+        for (bits, encoding) in [
+            (16, SampleEncoding::PcmInt),
+            (24, SampleEncoding::PcmInt),
+            (32, SampleEncoding::PcmInt),
+            (32, SampleEncoding::Float32),
+        ] {
+            let data: Vec<u8> = (0..1920_i32)
+                .flat_map(|i| {
+                    let sample = i * 7919 - 7_000_000;
+                    if bits == 16 {
+                        (sample as i16).to_le_bytes().to_vec()
+                    } else if encoding == SampleEncoding::Float32 {
+                        (sample as f32 / 8_000_000.0).to_le_bytes().to_vec()
+                    } else {
+                        sample.to_le_bytes().to_vec()
+                    }
+                })
+                .collect();
+            let format = SampleFormat::new(48_000, bits, 2);
+            assert_eq!(samples_to_f32(&data, format, encoding).unwrap().len(), 1920);
+            crate::bench_support::measure(
+                &format!("conversion/{bits}/{encoding:?}"),
+                10_000,
+                || {
+                    black_box(samples_to_f32(black_box(&data), format, encoding).unwrap());
+                },
+            );
+        }
+    }
     use snapcast_proto::message::base::BaseMessage;
     use snapcast_proto::message::wire_chunk::WireChunk;
     use snapcast_proto::types::Timeval;

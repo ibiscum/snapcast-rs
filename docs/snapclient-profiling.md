@@ -468,7 +468,6 @@ Detailed next-pass recommendation (symbol quality + low-noise deltas):
     -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
     -- timeout 30s target/profiling/snapclient-rs \
     --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-    --logsink null \
     tcp://192.168.8.100:1704 \
     2>&1 | tee perf-stat-batch.txt
    ```
@@ -518,7 +517,7 @@ for i in 1 2 3 4 5; do
     -o perf-profiling-batch6-off-$i.data -- \
     timeout 30s target/profiling/snapclient-rs \
       --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-      --logsink null tcp://192.168.8.100:1704
+      tcp://192.168.8.100:1704
 done
 
 perl scripts/perf-symbol-stats.pl \
@@ -536,7 +535,7 @@ sudo -A taskset -c 2 perf stat -r 5 \
   -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
   -- timeout 30s target/profiling/snapclient-rs \
   --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-  --logsink null tcp://192.168.8.100:1704 \
+  tcp://192.168.8.100:1704 \
   2>&1 | tee docs/perf-stat-batch-6-off.txt
 ```
 
@@ -549,7 +548,7 @@ for i in 1 2 3 4 5; do
     -o perf-profiling-batch6-on-$i.data -- \
     timeout 30s target/profiling/snapclient-rs \
       --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-      --logsink null tcp://192.168.8.100:1704
+      tcp://192.168.8.100:1704
 done
 
 perl scripts/perf-symbol-stats.pl \
@@ -567,7 +566,7 @@ sudo -A taskset -c 2 perf stat -r 5 \
   -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
   -- timeout 30s target/profiling/snapclient-rs \
   --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-  --logsink null tcp://192.168.8.100:1704 \
+  tcp://192.168.8.100:1704 \
   2>&1 | tee docs/perf-stat-batch-6-on.txt
 ```
 
@@ -602,7 +601,7 @@ for i in 1 2 3 4 5; do
     -o perf-profiling-batch7-off-$i.data -- \
     timeout 30s target/profiling/snapclient-rs \
       --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-      --logsink null tcp://192.168.8.100:1704
+      tcp://192.168.8.100:1704
 done
 
 perl scripts/perf-symbol-stats.pl \
@@ -621,7 +620,7 @@ sudo taskset -c 2 perf stat -r 5 \
   -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
   -- timeout 30s target/profiling/snapclient-rs \
   --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-  --logsink null tcp://192.168.8.100:1704 \
+  tcp://192.168.8.100:1704 \
   2>&1 | tee docs/perf-stat-batch-7-off.txt
 ```
 
@@ -634,7 +633,7 @@ for i in 1 2 3 4 5; do
     -o perf-profiling-batch7-on-$i.data -- \
     timeout 30s target/profiling/snapclient-rs \
       --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-      --logsink null tcp://192.168.8.100:1704
+      tcp://192.168.8.100:1704
 done
 
 perl scripts/perf-symbol-stats.pl \
@@ -653,7 +652,7 @@ sudo taskset -c 2 perf stat -r 5 \
   -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
   -- timeout 30s target/profiling/snapclient-rs \
   --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-  --logsink null tcp://192.168.8.100:1704 \
+  tcp://192.168.8.100:1704 \
   2>&1 | tee docs/perf-stat-batch-7-on.txt
 ```
 
@@ -705,16 +704,84 @@ Example:
 heaptrack target/release/snapclient-rs [your-args...]
 ```
 
-## 8) Criterion benchmark option (micro-bench)
+## 8) FLAC decoder micro-benchmark
 
-For stable micro measurements, add/extend `criterion` benches around:
+The FLAC benchmark generates a deterministic 48 kHz, 16-bit stereo fixture in
+memory, checks decoded samples, and reports the median of five rounds for
+each enabled decoder. No audio device or fixture file is required.
 
-- PCM/float conversion helpers
-- decoder process loops
-- correction/read paths in `stream`
-- median and drift update helpers
+```bash
+cargo bench -j 1 -p snapcast-client --bench flac_decode --features flac-rusty-decode
+```
 
-Use this when timing tiny loop changes where end-to-end runs are too noisy.
+Omit the feature to benchmark only the default `flac-codec` backend. Fixture
+generation and validation are outside the timed section; input cloning,
+decoding and output allocation are included. Keep the toolchain, build flags,
+workload and machine conditions the same when comparing changes. The synthetic
+fixture is not a substitute for end-to-end profiling with real audio.
+
+### Conversion, stream, median and clock-update benchmarks
+
+Private helpers are benchmarked by ignored release-mode unit tests, avoiding
+benchmark-only public APIs or runtime dependencies:
+
+```bash
+cargo test -j 1 -p snapcast-client --release --lib benchmark_ \
+  --features flac-rusty-decode -- --ignored --nocapture --test-threads=1
+```
+
+This runs five rounds after warmup, sequentially:
+
+- PCM16, padded PCM24, PCM32 and float32 conversion: 1,920 samples per operation,
+  including output allocation; 10,000 operations per round.
+- Stream reads: 960 stereo PCM16 frames with corrections -1, 0 and +1;
+  preallocated input/output and a reset read cursor, excluding fixture allocation;
+  20,000 operations per round.
+- Median filtering: 200 deterministic values and centered windows of 1, 5 and
+  100; 20,000 operations per round.
+- Clock-offset updates: a rolling 200-sample history via `TimeProvider::set_diff_ms`,
+  including the monotonic-clock read; 20,000 operations per round.
+
+The standalone FLAC benchmark above covers decoder process loops. Fixtures and
+buffers are generated in memory; normal test runs skip the four helper benchmarks.
+
+### Recorded before/after reference (2027-01-02)
+
+Environment: Linux aarch64, rustc 1.100.1, Cargo 1.100.1, release/bench defaults,
+`-j 1`, no CPU affinity. Baseline production code: commit `7fbaa37`, with the
+new benchmark harness added. Both columns use identical fixtures and commands
+above. Values are the median of five rounds, **not performance guarantees**.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| PCM16 conversion (ns/op) | 305.89 | 246.45 |
+| Padded PCM24 conversion (ns/op) | 676.85 | 698.83 |
+| PCM32 conversion (ns/op) | 221.38 | 215.79 |
+| Float32 conversion (ns/op) | 230.29 | 281.00 |
+| Median, window 1 (ns/op) | 225.20 | 240.32 |
+| Centered mean, window 5 (ns/op) | 632.22 | 353.89 |
+| Centered mean, window 100 (ns/op) | 688.09 | 429.65 |
+| Stream read, correction -1 (ns/op) | 85.32 | 86.26 |
+| Stream read, correction 0 (ns/op) | 37.63 | 38.84 |
+| Stream read, correction +1 (ns/op) | 84.58 | 88.83 |
+| Clock-offset update (ns/op) | 270.87 | 275.22 |
+| FLAC, default backend (us/frame) | 29.49 | 30.98 |
+| FLAC, Rusty backend (us/frame) | 11.83 | 11.99 |
+
+Retained optimization: select the boundaries of the centered window instead of
+fully sorting all 200 values. This reduced window-5 time by **44.0%** and
+window-100 time by **37.6%**. A regression test compares every window size against
+a fully sorted reference, including duplicates and i64 extremes.
+
+Conversion, stream reads, clock-update code and decoder code remain unchanged;
+their differences illustrate run-to-run noise on this shared host. A trial
+simplification of Rusty normalization measured 11.82 us/frame versus the
+11.83 baseline and was reverted because it provided no convincing improvement.
+The clock provider uses the unchanged simple-median path, not the optimized
+centered-mean path. Do not attribute control-row fluctuations to this change.
+
+Repeat paired runs on an otherwise idle machine before drawing broader
+conclusions, and retain end-to-end `perf stat` checks for real workloads.
 
 ## 9) Comparison checklist (before vs after)
 

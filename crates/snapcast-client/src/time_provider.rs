@@ -114,6 +114,19 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "manual release-mode benchmark"]
+    fn benchmark_drift_updates() {
+        use std::hint::black_box;
+        let mut provider = TimeProvider::new();
+        let mut i = 0;
+        crate::bench_support::measure("time-provider/set-diff-ms/200", 20_000, || {
+            i += 1;
+            provider.set_diff_ms(black_box((i % 201) as f64 - 100.0));
+            black_box(provider.diff_to_server_usec());
+        });
+    }
+
+    #[test]
     fn initial_diff_is_zero() {
         let tp = TimeProvider::new();
         assert_eq!(tp.diff_to_server_usec(), 0);

@@ -66,9 +66,12 @@ impl DoubleBuffer {
             let (_, median, _) = values.select_nth_unstable(middle);
             *median
         } else {
-            values.sort_unstable();
             let low = (values.len() - mean_count).div_ceil(2);
             let high = low + mean_count;
+            values.select_nth_unstable(high - 1);
+            if low > 0 {
+                values[..high].select_nth_unstable(low);
+            }
             let sum: i128 = values[low..high].iter().map(|&v| v as i128).sum();
             let avg = sum / mean_count as i128;
             i64::try_from(avg).expect("average of i64 values must fit in i64")
@@ -106,6 +109,52 @@ impl DoubleBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centered_mean_matches_sorted_reference_for_all_windows() {
+        for size in [3, 4, 5, 16, 199, 200, 201] {
+            let mut buffer = DoubleBuffer::new(size);
+            let mut values: Vec<i64> = (0..size)
+                .map(|i| match i % 7 {
+                    0 => i64::MIN,
+                    1 => i64::MAX,
+                    _ => (i as i64 * 7919 % 101) - 50,
+                })
+                .collect();
+            for &value in &values {
+                buffer.add(value);
+            }
+            values.sort_unstable();
+            for count in 0..=size + 1 {
+                let expected = if count <= 1 || count > size {
+                    values[size / 2]
+                } else {
+                    let low = (size - count).div_ceil(2);
+                    let sum: i128 = values[low..low + count]
+                        .iter()
+                        .map(|&v| i128::from(v))
+                        .sum();
+                    (sum / count as i128) as i64
+                };
+                assert_eq!(buffer.median(count), expected, "size={size}, count={count}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release-mode benchmark"]
+    fn benchmark_median() {
+        use std::hint::black_box;
+        for count in [1, 5, 100] {
+            let mut buffer = DoubleBuffer::new(200);
+            for i in 0..200 {
+                buffer.add((i * 7919 % 1009) - 500);
+            }
+            crate::bench_support::measure(&format!("median/200/window-{count}"), 20_000, || {
+                black_box(buffer.median(black_box(count)));
+            });
+        }
+    }
 
     #[test]
     fn empty_median_is_zero() {
