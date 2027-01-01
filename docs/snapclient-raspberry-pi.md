@@ -109,6 +109,14 @@ snapclient-rs \
   "tcp://<snapserver-host>:1704"
 ```
 
+### Handshake compatibility note (temporary)
+
+Current `snapclient-rs` prefers upstream-style Hello request/response semantics.
+For legacy snapserver behavior that does not correlate `ServerSettings` to Hello
+via `refers_to`, the client keeps a temporary fallback handshake path.
+This legacy server-side behavior should be removed; the fallback is intended to
+be dropped once server deployments are updated.
+
 ## 8) Tune latency in 2–3 steps
 
 1. **Baseline**: run with `--latency 120` for 10–15 minutes.

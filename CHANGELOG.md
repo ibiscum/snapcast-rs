@@ -6,6 +6,7 @@
 
 * **snapclient-rs:** forward `flac-rusty-decode` as a first-class `snapclient-rs` feature (`snapclient-rs/flac-rusty-decode` -> `snapcast-client/flac-rusty-decode`) and include `feature=flac-rusty-decode` in `snapclient-rs -V` compile-time option reporting
 * **snapcast-client:** emit per-second stream stats debug logs under target `snapcast_client::stream` (instead of `Stats`) so `--logfilter "*:info,snapcast_client::stream:debug"` works as documented
+* **snapcast-client/controller:** send `Hello` via request/response semantics (matching upstream), keep a temporary compatibility fallback for legacy servers that do not correlate `ServerSettings` to Hello via `refers_to` (planned removal after server-side legacy behavior is dropped), increase Hello timeout from 5s to 15s for slower startup conditions, and include explicit handshake-timeout context in disconnect reasons
 
 ### Performance Improvements
 

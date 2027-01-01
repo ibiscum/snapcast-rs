@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use snapcast_proto::message::codec_header::CodecHeader;
 use snapcast_proto::message::factory::{MessagePayload, TypedMessage};
 use snapcast_proto::message::hello::{Auth, Hello};
@@ -22,7 +22,7 @@ use crate::{ClientCommand, ClientEvent};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_RECONNECT_DELAY_SECS: u32 = 30;
-const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const SYNC_INTERVAL: Duration = Duration::from_secs(1);
 const QUICK_SYNC_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -164,35 +164,121 @@ impl Controller {
             auth,
         };
 
-        self.connection
-            .send(MessageType::Hello, &MessagePayload::Hello(hello))
-            .await?;
-
-        // Expect ServerSettings as first or one of first messages
-        loop {
-            let response = self.recv_timeout(HELLO_TIMEOUT).await?;
-            match response.payload {
-                MessagePayload::ServerSettings(ss) => {
-                    self.emit(ClientEvent::ServerSettings {
-                        buffer_ms: ss.buffer_ms,
-                        latency: ss.latency,
-                        volume: ss.volume,
-                        muted: ss.muted,
+        #[cfg(not(any(feature = "websocket", feature = "tls")))]
+        {
+            let SnapConnection::Tcp(connection) = &mut self.connection;
+            match connection
+                .send_request(
+                    MessageType::Hello,
+                    &MessagePayload::Hello(hello),
+                    HELLO_TIMEOUT,
+                )
+                .await
+            {
+                Ok(response) => return self.handle_hello_request_response(response),
+                Err(error) if is_request_timeout(&error) => {
+                    tracing::warn!(
+                        "Hello request timed out waiting for refers_to response; trying legacy handshake fallback"
+                    );
+                    // TODO: Remove this fallback once all supported snapserver versions
+                    // always correlate ServerSettings to Hello via refers_to.
+                    return self
+                        .wait_for_hello_handshake_messages()
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "waiting for server handshake message timed out after {}s",
+                                HELLO_TIMEOUT.as_secs()
+                            )
+                        });
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "waiting for server handshake response timed out after {}s",
+                            HELLO_TIMEOUT.as_secs()
+                        )
                     });
-                    self.server_settings = Some(ss);
-                    return Ok(());
                 }
-                MessagePayload::CodecHeader(ch) => {
-                    self.init_audio_pipeline(&ch)?;
-                }
-                MessagePayload::Error(e) => {
-                    bail!("Server rejected Hello: {} (code {})", e.error, e.code)
-                }
-                _ => tracing::debug!(
-                    "Ignoring message during handshake: {:?}",
-                    response.base.msg_type
-                ),
             }
+        }
+
+        #[cfg(any(feature = "websocket", feature = "tls"))]
+        if let SnapConnection::Tcp(connection) = &mut self.connection {
+            match connection
+                .send_request(
+                    MessageType::Hello,
+                    &MessagePayload::Hello(hello),
+                    HELLO_TIMEOUT,
+                )
+                .await
+            {
+                Ok(response) => return self.handle_hello_request_response(response),
+                Err(error) if is_request_timeout(&error) => {
+                    tracing::warn!(
+                        "Hello request timed out waiting for refers_to response; trying legacy handshake fallback"
+                    );
+                    // TODO: Remove this fallback once all supported snapserver versions
+                    // always correlate ServerSettings to Hello via refers_to.
+                    return self
+                        .wait_for_hello_handshake_messages()
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "waiting for server handshake message timed out after {}s",
+                                HELLO_TIMEOUT.as_secs()
+                            )
+                        });
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "waiting for server handshake response timed out after {}s",
+                            HELLO_TIMEOUT.as_secs()
+                        )
+                    });
+                }
+            }
+        }
+
+        #[cfg(any(feature = "websocket", feature = "tls"))]
+        {
+            self.connection
+                .send(MessageType::Hello, &MessagePayload::Hello(hello))
+                .await?;
+
+            return self
+                .wait_for_hello_handshake_messages()
+                .await
+                .with_context(|| {
+                    format!(
+                        "waiting for server handshake message timed out after {}s",
+                        HELLO_TIMEOUT.as_secs()
+                    )
+                });
+        }
+    }
+
+    fn handle_hello_request_response(&mut self, response: TypedMessage) -> Result<()> {
+        match response.payload {
+            MessagePayload::ServerSettings(ss) => {
+                self.emit(ClientEvent::ServerSettings {
+                    buffer_ms: ss.buffer_ms,
+                    latency: ss.latency,
+                    volume: ss.volume,
+                    muted: ss.muted,
+                });
+                self.apply_server_settings(&ss);
+                self.server_settings = Some(ss);
+                Ok(())
+            }
+            MessagePayload::Error(e) => {
+                bail!("Server rejected Hello: {} (code {})", e.error, e.code)
+            }
+            _ => bail!(
+                "received unexpected message type as response to hello request: {:?}",
+                response.base.msg_type
+            ),
         }
     }
 
@@ -411,6 +497,66 @@ impl Controller {
         }
     }
 
+    #[cfg(any(feature = "websocket", feature = "tls"))]
+    async fn wait_for_hello_handshake_messages(&mut self) -> Result<()> {
+        loop {
+            let response = self.recv_timeout(HELLO_TIMEOUT).await?;
+            match response.payload {
+                MessagePayload::ServerSettings(ss) => {
+                    self.emit(ClientEvent::ServerSettings {
+                        buffer_ms: ss.buffer_ms,
+                        latency: ss.latency,
+                        volume: ss.volume,
+                        muted: ss.muted,
+                    });
+                    self.apply_server_settings(&ss);
+                    self.server_settings = Some(ss);
+                    return Ok(());
+                }
+                MessagePayload::CodecHeader(ch) => {
+                    self.init_audio_pipeline(&ch)?;
+                }
+                MessagePayload::Error(e) => {
+                    bail!("Server rejected Hello: {} (code {})", e.error, e.code)
+                }
+                _ => tracing::debug!(
+                    "Ignoring message during handshake: {:?}",
+                    response.base.msg_type
+                ),
+            }
+        }
+    }
+
+    #[cfg(not(any(feature = "websocket", feature = "tls")))]
+    async fn wait_for_hello_handshake_messages(&mut self) -> Result<()> {
+        loop {
+            let response = self.connection.recv().await?;
+            match response.payload {
+                MessagePayload::ServerSettings(ss) => {
+                    self.emit(ClientEvent::ServerSettings {
+                        buffer_ms: ss.buffer_ms,
+                        latency: ss.latency,
+                        volume: ss.volume,
+                        muted: ss.muted,
+                    });
+                    self.apply_server_settings(&ss);
+                    self.server_settings = Some(ss);
+                    return Ok(());
+                }
+                MessagePayload::CodecHeader(ch) => {
+                    self.init_audio_pipeline(&ch)?;
+                }
+                MessagePayload::Error(e) => {
+                    bail!("Server rejected Hello: {} (code {})", e.error, e.code)
+                }
+                _ => tracing::debug!(
+                    "Ignoring message during handshake: {:?}",
+                    response.base.msg_type
+                ),
+            }
+        }
+    }
+
     fn init_audio_pipeline(&mut self, header: &CodecHeader) -> Result<()> {
         let mut dec: Box<dyn Decoder> = match header.codec.as_str() {
             "pcm" => Box::new(PcmDecoder::new()),
@@ -459,6 +605,7 @@ impl Controller {
         Ok(())
     }
 
+    #[cfg(any(feature = "websocket", feature = "tls"))]
     async fn recv_timeout(&mut self, timeout: Duration) -> Result<TypedMessage> {
         tokio::time::timeout(timeout, self.connection.recv())
             .await
@@ -495,6 +642,12 @@ fn get_mac_address() -> String {
         .flatten()
         .map(|mac| mac.to_string().to_lowercase())
         .unwrap_or_else(|| "00:00:00:00:00:00".to_string())
+}
+
+fn is_request_timeout(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.to_string().contains("request timed out"))
 }
 
 fn samples_to_f32(data: &[u8], format: SampleFormat, encoding: SampleEncoding) -> Result<Vec<f32>> {
