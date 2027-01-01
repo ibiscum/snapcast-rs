@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Development
+
+* **snapcast-client:** add a deterministic in-memory FLAC decoder benchmark comparing the default and optional Rusty backends
+* **snapcast-client:** add manual release-mode benchmarks for PCM/float conversion, corrected stream reads, median filtering and clock-offset updates, and record before/after measurements in the profiling runbook
+
 ### Bug Fixes
 
 * **snapclient-rs:** forward `flac-rusty-decode` as a first-class `snapclient-rs` feature (`snapclient-rs/flac-rusty-decode` -> `snapcast-client/flac-rusty-decode`) and include `feature=flac-rusty-decode` in `snapclient-rs -V` compile-time option reporting
@@ -12,6 +17,7 @@
 
 ### Performance Improvements
 
+* **snapcast-client:** replace full sorting with boundary selection for centered median-window means, preserving rounding and duplicate handling with sorted-reference regression coverage
 * **snapcast-client:** reduce FLAC decoder hot-path overhead by specializing 8-bit PCM normalization, avoiding per-sample output appends in the `rusty_flac` backend via pre-sized chunk writes, and eliminating redundant buffered-input clones on pending-frame retry paths
 * **snapcast-client:** reduce connection-path allocation churn by preserving `FrameReader` payload-buffer capacity across disconnect/error resets, pre-sizing the buffered-message queue to backlog limits, and removing one redundant backlog-capacity check in `send_request`'s receive loop
 * **snapcast-client:** reduce controller hot-path overhead by reserving audio-channel capacity before sample conversion (`try_reserve`) to avoid wasted conversion on full queues, rewriting `samples_to_f32` conversion loops to pre-sized direct writes (instead of iterator `collect()` chains), and trimming one redundant clone in `Hello` construction

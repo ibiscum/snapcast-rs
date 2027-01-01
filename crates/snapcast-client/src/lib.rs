@@ -49,6 +49,8 @@
 //! # }
 //! ```
 
+#[cfg(test)]
+mod bench_support;
 pub mod config;
 pub mod connection;
 pub(crate) mod controller;

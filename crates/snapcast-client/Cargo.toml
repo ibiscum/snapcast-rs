@@ -50,6 +50,10 @@ proptest = "1"
 getrandom = "0.4.3"
 rusty_flac = "0.7.0"
 
+[[bench]]
+name = "flac_decode"
+harness = false
+
 [package.metadata.docs.rs]
 all-features = false
 features = ["f32lz4", "custom-protocol", "encryption"]
