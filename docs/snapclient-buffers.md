@@ -165,10 +165,14 @@ Test only one variable at a time (latency). Do not switch `--player` or
 ### 5) Check that stream/device sample rates match
 
 ```bash
-snapclient-rs --player alsa --list
+snapclient-rs --player cpal --list
 ```
 
-Prefer a 48 kHz end-to-end path when your Snapserver stream is 48 kHz.
+This lists CPAL output devices and reported configurations. The Linux default
+`snapclient-rs --list` instead lists ALSA PCM device names and descriptions,
+matching the reference client; it does not report supported sample formats.
+Use `aplay -L` for an additional ALSA PCM listing. Prefer a 48 kHz end-to-end
+path when your Snapserver stream is 48 kHz.
 
 ### 6) Reduce competing background load
 

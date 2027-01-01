@@ -1,5 +1,6 @@
 //! Audio output backends.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -194,6 +195,70 @@ fn select_device_by_index<T>(
         .ok_or_else(|| anyhow::anyhow!("no output device at index {idx}"))
 }
 
+#[derive(Default)]
+struct RtAudioCounters {
+    resampler_errors: AtomicUsize,
+    adaptive_ratio_errors: AtomicUsize,
+    cpal_stream_errors: AtomicUsize,
+    alsa_xruns: AtomicUsize,
+    alsa_ratio_errors: AtomicUsize,
+}
+
+impl RtAudioCounters {
+    fn log_and_reset(&self) {
+        let resampler_errors = self.resampler_errors.swap(0, Ordering::Relaxed);
+        if resampler_errors > 0 {
+            tracing::warn!(count = resampler_errors, "Resampling callback failures");
+        }
+
+        let adaptive_ratio_errors = self.adaptive_ratio_errors.swap(0, Ordering::Relaxed);
+        if adaptive_ratio_errors > 0 {
+            tracing::warn!(
+                count = adaptive_ratio_errors,
+                "Adaptive resampling ratio updates failed"
+            );
+        }
+
+        let cpal_stream_errors = self.cpal_stream_errors.swap(0, Ordering::Relaxed);
+        if cpal_stream_errors > 0 {
+            tracing::warn!(count = cpal_stream_errors, "CPAL stream errors");
+        }
+
+        let alsa_xruns = self.alsa_xruns.swap(0, Ordering::Relaxed);
+        if alsa_xruns > 0 {
+            tracing::warn!(backend = "alsa", count = alsa_xruns, "Audio stream xruns");
+        }
+
+        let alsa_ratio_errors = self.alsa_ratio_errors.swap(0, Ordering::Relaxed);
+        if alsa_ratio_errors > 0 {
+            tracing::warn!(
+                backend = "alsa",
+                count = alsa_ratio_errors,
+                "Adaptive ALSA resampling ratio updates failed"
+            );
+        }
+    }
+}
+
+fn spawn_rt_counter_reporter(
+    stop: watch::Receiver<()>,
+    counters: Arc<RtAudioCounters>,
+) -> (Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+    let running = Arc::new(AtomicUsize::new(1));
+    let running_for_thread = Arc::clone(&running);
+    let stop = stop;
+    let handle = std::thread::spawn(move || {
+        while running_for_thread.load(Ordering::Relaxed) == 1
+            && matches!(stop.has_changed(), Ok(false))
+        {
+            std::thread::sleep(Duration::from_secs(1));
+            counters.log_and_reset();
+        }
+        counters.log_and_reset();
+    });
+    (running, handle)
+}
+
 fn run_cpal(
     stream: Arc<Mutex<Stream>>,
     time_provider: Arc<Mutex<TimeProvider>>,
@@ -277,6 +342,10 @@ fn run_cpal(
 
     let stream_cb = Arc::clone(&stream);
     let tp_cb = Arc::clone(&time_provider);
+    let rt_counters = Arc::new(RtAudioCounters::default());
+    #[cfg(feature = "resampler")]
+    let rt_counters_cb = Arc::clone(&rt_counters);
+    let rt_counters_error_cb = Arc::clone(&rt_counters);
     let decode_plan = output_decode_plan(format, encoding);
     // Reused across callbacks and resized in place to minimize heap activity in
     // the realtime audio path. Allocating inside a cpal callback can stall the
@@ -300,7 +369,7 @@ fn run_cpal(
 
             #[cfg(feature = "resampler")]
             if let Some(ref mut r) = resampler {
-                if let Err(e) = r.fill(data, |pcm, frames, offset_usec| {
+                if r.fill(data, |pcm, frames, offset_usec| {
                     pcm.fill(0);
                     let mut s = stream_cb.lock().unwrap_or_else(|e| e.into_inner());
                     if s.format() == format && s.encoding() == encoding {
@@ -311,8 +380,12 @@ fn run_cpal(
                             frames,
                         );
                     }
-                }) {
-                    tracing::error!(error = %e, "Resampling failed");
+                })
+                .is_err()
+                {
+                    rt_counters_cb
+                        .resampler_errors
+                        .fetch_add(1, Ordering::Relaxed);
                     data.fill(0.0);
                     return;
                 }
@@ -370,17 +443,25 @@ fn run_cpal(
                 let measured_delay_frames =
                     ((buffer_dac_usec.max(0) as f64) * f64::from(device_rate)) / 1_000_000.0;
                 if let Some(ratio) = ctl.update(measured_delay_frames) {
-                    if let Err(error) = r.set_ratio_relative(ratio, true) {
-                        tracing::warn!(ratio, error = %error, "Failed to apply adaptive ratio");
+                    if r.set_ratio_relative(ratio, true).is_err() {
+                        rt_counters_cb
+                            .adaptive_ratio_errors
+                            .fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }
         },
-        |err| tracing::error!(error = %err, "Audio stream error"),
+        move |_err| {
+            rt_counters_error_cb
+                .cpal_stream_errors
+                .fetch_add(1, Ordering::Relaxed);
+        },
         None,
     )?;
 
-    run_output(
+    let (rt_reporter_running, rt_reporter_handle) =
+        spawn_rt_counter_reporter(stop.clone(), Arc::clone(&rt_counters));
+    let output_result = run_output(
         &stop,
         || Ok(cpal_stream.play()?),
         || {
@@ -392,7 +473,10 @@ fn run_cpal(
             let s = stream.lock().unwrap_or_else(|e| e.into_inner());
             s.format() == format && s.encoding() == encoding
         },
-    )
+    );
+    rt_reporter_running.store(0, Ordering::Relaxed);
+    let _ = rt_reporter_handle.join();
+    output_result
 }
 
 #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
@@ -474,6 +558,7 @@ fn run_alsa(
     let mut output_i32 = Vec::new();
     let mut output_i16 = Vec::new();
     let mut pcm_buf: Vec<u8> = Vec::new();
+    let rt_counters = Arc::new(RtAudioCounters::default());
     let decode_plan = output_decode_plan(format, encoding);
     let io = match output_format {
         AlsaPlaybackFormat::Float32 => AlsaIo::Float32(pcm.io_f32()?),
@@ -481,7 +566,9 @@ fn run_alsa(
         AlsaPlaybackFormat::S16Le => AlsaIo::S16Le(pcm.io_i16()?),
     };
 
-    run_output(
+    let (rt_reporter_running, rt_reporter_handle) =
+        spawn_rt_counter_reporter(stop.clone(), Arc::clone(&rt_counters));
+    let output_result = run_output(
         &stop,
         || {
             tracing::info!(
@@ -581,17 +668,17 @@ fn run_alsa(
 
                 match &io {
                     AlsaIo::Float32(io) => {
-                        write_alsa_frames(&pcm, io, &output, device_channels)?;
+                        write_alsa_frames(&pcm, io, &output, device_channels, &rt_counters)?;
                     }
                     AlsaIo::S32Le(io) => {
                         output_i32.resize(output.len(), 0);
                         convert_f32_to_i32_le(&output, &mut output_i32);
-                        write_alsa_frames(&pcm, io, &output_i32, device_channels)?;
+                        write_alsa_frames(&pcm, io, &output_i32, device_channels, &rt_counters)?;
                     }
                     AlsaIo::S16Le(io) => {
                         output_i16.resize(output.len(), 0);
                         convert_f32_to_i16_le(&output, &mut output_i16);
-                        write_alsa_frames(&pcm, io, &output_i16, device_channels)?;
+                        write_alsa_frames(&pcm, io, &output_i16, device_channels, &rt_counters)?;
                     }
                 }
                 #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
@@ -600,13 +687,10 @@ fn run_alsa(
                 {
                     if let Ok(delay_frames) = pcm.delay() {
                         if let Some(ratio) = ctl.update(delay_frames.max(0) as f64) {
-                            if let Err(error) = r.set_ratio_relative(ratio, true) {
-                                tracing::warn!(
-                                    backend = "alsa",
-                                    ratio,
-                                    error = %error,
-                                    "Failed to apply adaptive resample ratio"
-                                );
+                            if r.set_ratio_relative(ratio, true).is_err() {
+                                rt_counters
+                                    .alsa_ratio_errors
+                                    .fetch_add(1, Ordering::Relaxed);
                             }
                         }
                     }
@@ -619,7 +703,10 @@ fn run_alsa(
             let s = stream.lock().unwrap_or_else(|e| e.into_inner());
             s.format() == format && s.encoding() == encoding
         },
-    )
+    );
+    rt_reporter_running.store(0, Ordering::Relaxed);
+    let _ = rt_reporter_handle.join();
+    output_result
 }
 
 #[cfg(all(target_os = "linux", feature = "alsa-backend"))]
@@ -685,13 +772,14 @@ fn write_alsa_frames<T: Copy>(
     io: &alsa::pcm::IO<'_, T>,
     output: &[T],
     device_channels: usize,
+    rt_counters: &RtAudioCounters,
 ) -> anyhow::Result<()> {
     let mut offset = 0usize;
     while offset < output.len() {
         match io.writei(&output[offset..]) {
             Ok(written_frames) => offset += written_frames * device_channels,
             Err(err) if matches!(err.errno(), libc::EPIPE | libc::ESTRPIPE) => {
-                tracing::warn!(backend = "alsa", error = %err, "Audio stream xrun");
+                rt_counters.alsa_xruns.fetch_add(1, Ordering::Relaxed);
                 pcm.prepare()?;
                 break;
             }

@@ -15,7 +15,7 @@ fn main() -> anyhow::Result<()> {
     #[cfg(not(feature = "encryption"))]
     let cli = cli::Cli::parse_with_build_info();
 
-    logging::init(&cli.logsink, &cli.logfilter)?;
+    logging::init_logging(&cli.logfilter)?;
 
     if cli.list {
         return list_devices(&cli.player);
@@ -271,10 +271,16 @@ fn list_devices(player: &str) -> anyhow::Result<()> {
 
     #[cfg(target_os = "linux")]
     {
-        if let Some(message) = linux_device_listing_notice(player_name) {
-            println!("{message}\n");
+        match player_name {
+            "cpal" => list_devices_linux(),
+            "alsa" => list_devices_alsa(),
+            other => {
+                println!(
+                    "Unknown player '{other}', listing CPAL output devices on Linux instead:\n"
+                );
+                list_devices_linux()
+            }
         }
-        list_devices_linux()
     }
 
     #[cfg(target_os = "macos")]
@@ -300,6 +306,12 @@ fn player_backend_for_listing(player: &str) -> &str {
     let name = player
         .split_once(':')
         .map_or(player, |(name, _)| name.trim());
+    if name.is_empty() {
+        #[cfg(target_os = "linux")]
+        return "alsa";
+        #[cfg(not(target_os = "linux"))]
+        return "cpal";
+    }
     if name.eq_ignore_ascii_case("cpal") {
         "cpal"
     } else if name.eq_ignore_ascii_case("alsa") {
@@ -308,20 +320,6 @@ fn player_backend_for_listing(player: &str) -> &str {
         "coreaudio"
     } else {
         name
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn linux_device_listing_notice(player_name: &str) -> Option<String> {
-    match player_name {
-        "" | "cpal" => None,
-        "alsa" => Some(
-            "ALSA device listing is not implemented in snapclient-rs yet; listing CPAL output devices on Linux instead:"
-                .to_string(),
-        ),
-        other => Some(format!(
-            "Unknown player '{other}', listing CPAL output devices on Linux instead:"
-        )),
     }
 }
 
@@ -378,6 +376,39 @@ fn list_devices_linux() -> anyhow::Result<()> {
             }
         }
     })
+}
+
+#[cfg(target_os = "linux")]
+fn list_devices_alsa() -> anyhow::Result<()> {
+    let hints = alsa::device_name::HintIter::new_str(None, "pcm")
+        .context("Failed to enumerate ALSA PCM devices")?;
+    let listing = format_alsa_device_listing(hints);
+    if listing.is_empty() {
+        println!("No PCM device available for audio backend \"alsa\"");
+    } else {
+        print!("{listing}");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn format_alsa_device_listing(hints: impl IntoIterator<Item = alsa::device_name::Hint>) -> String {
+    let mut listing = String::new();
+    let mut index = 0;
+    for hint in hints {
+        if matches!(hint.direction, Some(alsa::Direction::Capture)) {
+            continue;
+        }
+        let Some(name) = hint.name else {
+            continue;
+        };
+        listing.push_str(&format!(
+            "{index}: {name}\n{}\n\n",
+            hint.desc.unwrap_or_default()
+        ));
+        index += 1;
+    }
+    listing
 }
 
 #[cfg(target_os = "linux")]
@@ -590,7 +621,7 @@ mod tests {
 
     #[test]
     fn list_player_backend_trims_and_ignores_backend_parameters() {
-        assert_eq!(player_backend_for_listing(""), "");
+        assert_eq!(player_backend_for_listing(""), "alsa");
         assert_eq!(player_backend_for_listing("cpal"), "cpal");
         assert_eq!(player_backend_for_listing(" cpal "), "cpal");
         assert_eq!(player_backend_for_listing("CPAL"), "cpal");
@@ -605,16 +636,33 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_device_listing_notice_reports_fallback_reasons_consistently() {
-        assert_eq!(linux_device_listing_notice(""), None);
-        assert_eq!(linux_device_listing_notice("cpal"), None);
-        assert_eq!(
-            linux_device_listing_notice("alsa"),
-            Some("ALSA device listing is not implemented in snapclient-rs yet; listing CPAL output devices on Linux instead:".to_string())
-        );
-        let unknown = linux_device_listing_notice("coreaudio").unwrap();
-        assert!(unknown.contains("Unknown player 'coreaudio'"));
-        assert!(unknown.contains("listing CPAL output devices on Linux instead"));
+    fn alsa_listing_matches_pcm_hint_format_and_filters_capture_devices() {
+        use alsa::device_name::Hint;
+
+        let listing = format_alsa_device_listing([
+            Hint {
+                name: Some("null".into()),
+                desc: Some("Discard all samples".into()),
+                direction: None,
+            },
+            Hint {
+                name: Some("capture-only".into()),
+                desc: Some("Capture device".into()),
+                direction: Some(alsa::Direction::Capture),
+            },
+            Hint {
+                name: Some("playback".into()),
+                desc: None,
+                direction: Some(alsa::Direction::Playback),
+            },
+            Hint {
+                name: None,
+                desc: Some("Unnamed device".into()),
+                direction: None,
+            },
+        ]);
+
+        assert_eq!(listing, "0: null\nDiscard all samples\n\n1: playback\n\n\n");
     }
 
     #[cfg(feature = "mdns")]

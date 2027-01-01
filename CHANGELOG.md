@@ -6,6 +6,9 @@
 
 * **snapclient-rs:** forward `flac-rusty-decode` as a first-class `snapclient-rs` feature (`snapclient-rs/flac-rusty-decode` -> `snapcast-client/flac-rusty-decode`) and include `feature=flac-rusty-decode` in `snapclient-rs -V` compile-time option reporting
 * **snapcast-client:** emit per-second stream stats debug logs under target `snapcast_client::stream` (instead of `Stats`) so `--logfilter "*:info,snapcast_client::stream:debug"` works as documented
+* **logging:** switch `snapclient-rs` and `snapserver-rs` startup logging initialization to a shared journald-first tracing setup with `RUST_LOG` defaults, `tracing-log` bridge forwarding, and stderr fallback when journald is unavailable
+* **snapclient-rs CLI:** remove `--logsink`; sink selection now comes from journald availability with stderr fallback, and runtime filtering remains controlled by `RUST_LOG`/`--logfilter`
+* **snapclient-rs/player:** remove tracing calls from real-time audio callback/write paths and replace callback-side diagnostics with atomic counters flushed periodically from a non-callback reporting thread
 
 ### Performance Improvements
 
@@ -25,6 +28,10 @@
 
 ### Documentation
 
+* **client parity:** update the device-listing and `--soundcard` comparison to reflect Linux ALSA-default `--list` behavior and CPAL listing via `--player cpal`
+* **client parity:** update logging parity notes for journald-first initialization, `RUST_LOG` defaulting, and `--logsink` removal
+* **snapclient-rs CLI:** match the reference client's Linux `--list` behavior by listing ALSA PCM hints by default and listing CPAL configurations with `--player cpal --list`
+* **systemd docs:** add `Environment="RUST_LOG=info"` and `StandardError=journal` to `snapclient-rs` service examples so journald captures runtime logs and panic output
 * **systemd docs:** switch `snapclient-rs` unit `ExecStart` examples to safe environment expansion form (`$SNAPCLIENT_SERVER_URL $SNAPCLIENT_ARGS`) to avoid passing all CLI flags as one argument token
 * **snapclient buffers:** add `docs/snapclient-buffers.md` with an implementation-grounded explanation of stream buffers, `--latency` behavior, hard/soft sync thresholds, and Mermaid state/sequence diagrams for interpreting `Hard sync` log entries; plus a Raspberry Pi jitter-minimization section with concrete verification/tuning commands, a 3-command `pmap`/`smaps_rollup`/`ps` memory split mini-check with findings/recommendations guidance, and an English "Post-hw A/B next steps" section for system-level jitter reduction after `plughw` vs `hw` validation
 * **wifi tuning:** add `scripts/wifi-band-switch.pl` to switch a Wi-Fi client between 2.4 GHz and 5 GHz APs for one SSID via `nmcli`, and document usage in `docs/snapclient-buffers.md`

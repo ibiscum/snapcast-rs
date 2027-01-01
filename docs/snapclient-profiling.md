@@ -468,7 +468,6 @@ Detailed next-pass recommendation (symbol quality + low-noise deltas):
     -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
     -- timeout 30s target/profiling/snapclient-rs \
     --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-    --logsink null \
     tcp://192.168.8.100:1704 \
     2>&1 | tee perf-stat-batch.txt
    ```
@@ -518,7 +517,7 @@ for i in 1 2 3 4 5; do
     -o perf-profiling-batch6-off-$i.data -- \
     timeout 30s target/profiling/snapclient-rs \
       --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-      --logsink null tcp://192.168.8.100:1704
+      tcp://192.168.8.100:1704
 done
 
 perl scripts/perf-symbol-stats.pl \
@@ -536,7 +535,7 @@ sudo -A taskset -c 2 perf stat -r 5 \
   -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
   -- timeout 30s target/profiling/snapclient-rs \
   --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-  --logsink null tcp://192.168.8.100:1704 \
+  tcp://192.168.8.100:1704 \
   2>&1 | tee docs/perf-stat-batch-6-off.txt
 ```
 
@@ -549,7 +548,7 @@ for i in 1 2 3 4 5; do
     -o perf-profiling-batch6-on-$i.data -- \
     timeout 30s target/profiling/snapclient-rs \
       --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-      --logsink null tcp://192.168.8.100:1704
+      tcp://192.168.8.100:1704
 done
 
 perl scripts/perf-symbol-stats.pl \
@@ -567,7 +566,7 @@ sudo -A taskset -c 2 perf stat -r 5 \
   -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
   -- timeout 30s target/profiling/snapclient-rs \
   --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-  --logsink null tcp://192.168.8.100:1704 \
+  tcp://192.168.8.100:1704 \
   2>&1 | tee docs/perf-stat-batch-6-on.txt
 ```
 
@@ -602,7 +601,7 @@ for i in 1 2 3 4 5; do
     -o perf-profiling-batch7-off-$i.data -- \
     timeout 30s target/profiling/snapclient-rs \
       --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-      --logsink null tcp://192.168.8.100:1704
+      tcp://192.168.8.100:1704
 done
 
 perl scripts/perf-symbol-stats.pl \
@@ -621,7 +620,7 @@ sudo taskset -c 2 perf stat -r 5 \
   -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
   -- timeout 30s target/profiling/snapclient-rs \
   --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-  --logsink null tcp://192.168.8.100:1704 \
+  tcp://192.168.8.100:1704 \
   2>&1 | tee docs/perf-stat-batch-7-off.txt
 ```
 
@@ -634,7 +633,7 @@ for i in 1 2 3 4 5; do
     -o perf-profiling-batch7-on-$i.data -- \
     timeout 30s target/profiling/snapclient-rs \
       --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-      --logsink null tcp://192.168.8.100:1704
+      tcp://192.168.8.100:1704
 done
 
 perl scripts/perf-symbol-stats.pl \
@@ -653,7 +652,7 @@ sudo taskset -c 2 perf stat -r 5 \
   -e task-clock,cycles,instructions,branches,branch-misses,cache-misses \
   -- timeout 30s target/profiling/snapclient-rs \
   --player alsa --mixer hardware:Master --soundcard hw:CARD=PCH,DEV=0 \
-  --logsink null tcp://192.168.8.100:1704 \
+  tcp://192.168.8.100:1704 \
   2>&1 | tee docs/perf-stat-batch-7-on.txt
 ```
 

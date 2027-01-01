@@ -89,10 +89,6 @@ pub struct Cli {
     #[arg(long)]
     pub user: Option<String>,
 
-    /// Log sink: null|stdout|stderr|system (alias for stderr)|file:<path>
-    #[arg(long, default_value = "stdout")]
-    pub logsink: String,
-
     /// Log filter: <tag>:<level>[,<tag>:<level>]* (overridden by nonblank RUST_LOG)
     #[arg(long, default_value = "*:info")]
     pub logfilter: String,
@@ -253,8 +249,8 @@ impl Cli {
                 ..Default::default()
             },
             logging: config::LoggingSettings {
-                sink: self.logsink,
                 filter: self.logfilter,
+                ..Default::default()
             },
             #[cfg(unix)]
             daemon: self.daemon.map(|priority| config::DaemonSettings {
@@ -741,8 +737,6 @@ mod tests {
             "50",
             "--soundcard",
             "default",
-            "--logsink",
-            "stderr",
             "--logfilter",
             "*:debug",
             "tcp://localhost:1704",
@@ -753,7 +747,7 @@ mod tests {
         assert_eq!(s.player.player_name, "cpal");
         assert_eq!(s.player.latency, 50);
         assert_eq!(s.player.pcm_device.name, "default");
-        assert_eq!(s.logging.sink, "stderr");
+        assert_eq!(s.logging.sink, "stdout");
         assert_eq!(s.logging.filter, "*:debug");
     }
 
@@ -818,6 +812,15 @@ mod tests {
     fn cli_list_flag() {
         let cli = Cli::parse_from(["snapclient-rs", "--list"]);
         assert!(cli.list);
+    }
+
+    #[test]
+    fn cli_rejects_removed_logsink_option() {
+        let err =
+            Cli::try_parse_from(["snapclient-rs", "--logsink", "stderr", "tcp://server:1704"])
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("unexpected argument '--logsink'"), "{err}");
     }
 
     #[test]

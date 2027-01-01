@@ -62,12 +62,14 @@ snapclient-rs [OPTIONS] [URL]
   - `--server-cert` without a path keeps native/system trust roots only (no extra CA file).
 
 - `-l, --list`
-  - List PCM output devices.
+  - List PCM devices from the listing backend.
+  - On Linux, omitting `--player` lists ALSA PCM hints, including virtual/plugin devices, with their ALSA descriptions, matching the reference client's default; this does not change the CPAL playback default. Use `--player cpal` to list CPAL output devices and their supported configurations. ALSA listing does not report supported sample formats.
   - On Linux, an enumeration error exits unsuccessfully; an empty list is not an error.
 
 - `-s, --soundcard <SOUNDCARD>`
-  - Output device selector: `default`, CPAL output-device index, or CPAL device name.
-  - Examples: `--soundcard default`, `--soundcard 2`, `--soundcard "USB DAC"`.
+  - Output device selector: `default`, a CPAL output-device index/name, or an ALSA PCM name.
+  - ALSA `--list` indexes are informational; ALSA selection currently requires the PCM name.
+  - Examples: `--soundcard default`, `--soundcard 2`, `--soundcard "USB DAC"`, `--player alsa --soundcard "plughw:CARD=PCH,DEV=0"`.
 
 - `--latency <LATENCY>`
   - Additional audio-device latency in milliseconds.
@@ -100,12 +102,6 @@ snapclient-rs [OPTIONS] [URL]
 - `--user <USER>` (Unix)
   - Rejected. Start the process as the intended user instead.
 
-- `--logsink <LOGSINK>`
-  - Log output sink: `null|system|stdout|stderr|file:<path>`.
-  - `system` is an alias for `stderr`, not a syslog sink. File output is appended.
-  - Empty values are rejected. `file:` requires a non-empty path.
-  - Default: `stdout`
-
 - `--logfilter <LOGFILTER>`
   - Log filters: `<tag>:<level>[,<tag>:<level>]*`.
   - Default: `*:info`
@@ -122,7 +118,8 @@ snapclient-rs [OPTIONS] [URL]
     - `Opus`, `OpusDecoder` → `snapcast_client::decoder::opus`
     - `Ogg`, `OggDecoder` → `snapcast_client::decoder::vorbis`
   - A nonblank `RUST_LOG` takes precedence and uses tracing syntax (e.g. `info,snapcast_client::stream=debug`).
-    Invalid filters fail at startup; unset `RUST_LOG` to use `--logfilter` instead.
+    When `RUST_LOG` is unset, `--logfilter` is translated to tracing directives and applied.
+    Invalid filters fail at startup.
 
 - `--encryption-psk <ENCRYPTION_PSK>` (feature: `encryption`)
   - Pre-shared key for `f32lz4e` decryption.
@@ -145,6 +142,9 @@ snapclient-rs "tcp://[fe80::1234%wlan0]:1704"
 
 # list output devices
 snapclient-rs --list
+
+# list CPAL output devices and supported configurations
+snapclient-rs --player cpal --list
 
 # add latency compensation
 snapclient-rs --latency 80 tcp://snapserver.local:1704
@@ -223,6 +223,7 @@ snapserver-rs [OPTIONS]
 - `--logfilter <LOGFILTER>`
   - Log filter string.
   - Default: `info`
+  - A nonblank `RUST_LOG` takes precedence.
 
 - `-h, --help`
   - Print help.

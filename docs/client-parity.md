@@ -21,7 +21,7 @@ supported; **Out of scope** means the application owns the feature.
 | WebSocket audio (`ws://`) | Supported | Supported behind `websocket` feature | Supported behind `websocket` feature |
 | TLS WebSocket audio (`wss://`), certificates | Supported in OpenSSL builds, including configurable server verification and client certificates | Supported behind `tls` feature, including optional custom CA and client certificate/key wiring | Supported behind `websocket` + `tls`; TLS flags are accepted only with `wss://` |
 | PCM, FLAC, Opus, Ogg/Vorbis decode | Supported; compressed codecs depend on the build | Supported; Ogg/Vorbis uses wire codec name `ogg` | Supported via the library |
-| `null` wire codec | Supported | Supported | Supported via the library; `--logsink null` remains unrelated |
+| `null` wire codec | Supported | Supported | Supported via the library |
 | Clock sync, buffered playout, latency compensation | Supported | Supported via shared timing and stream state | Supported via the CPAL player and `--latency`; no claim of identical timing or drift behavior |
 | Reconnect and graceful stop | Supported | Supported; reconnect loop and `ClientCommand::Stop` | Supported; stops the network client and audio worker on Ctrl-C or Unix SIGTERM |
 | Volume and mute | Applies server settings; can report local changes from a capable player | Emits server settings and volume events; `ClientCommand::SetVolume` can report a local change | Applies server volume and mute; no local mixer change reporting |
@@ -34,11 +34,11 @@ supported; **Out of scope** means the application owns the feature.
 | --- | --- | --- | --- |
 | Server address, host ID, instance | URL, host ID and instance options; legacy host/port flags | Host, port, host ID and instance in `ClientConfig` | Positional URL, `--hostID`, `--instance`; no legacy `--host` or `--port` |
 | mDNS / DNS-SD | Build-dependent service discovery; supports service identifiers in URLs | Out of scope; embedding application supplies the address | Partial: with `mdns` enabled, omitted URL defaults to `_snapcast._tcp` and service identifiers in URL hosts (e.g. `_snapcast._tcp`, `_snapcast-https._tcp`) are resolved; without `mdns`, URL is required |
-| Native output backends and device selection | Platform/build-dependent players, including ALSA, PulseAudio, PipeWire, CoreAudio, WASAPI, SDL2, and file output; supports player options and device selection | Out of scope | Partial: CPAL-backed output by default, plus optional Linux ALSA playback when built with feature `alsa-backend`. `--list` enumerates CPAL devices on Linux; macOS displays a default-output entry. For CPAL, `--soundcard` supports `default`, CPAL index, or CPAL device name. Backend parameters are rejected. |
+| Native output backends and device selection | Platform/build-dependent players, including ALSA, PulseAudio, PipeWire, CoreAudio, WASAPI, SDL2, and file output; supports player options and device selection | Out of scope | Partial: CPAL-backed playback by default, plus optional Linux ALSA playback when built with feature `alsa-backend`. On Linux, bare `--list` enumerates ALSA PCM hints with names and descriptions; `--player cpal --list` enumerates CPAL devices and supported configurations. macOS displays a default-output entry. CPAL `--soundcard` selection supports `default`, index, or device name; ALSA selection supports `default` or a PCM name, but not an index. Backend parameters are rejected. |
 | Sample-format override / resampling | Exposes `--sampleformat` on applicable builds | Optional `resampler` API; does not negotiate device formats itself | Partial: optional `resampler` adapts to a supported `f32` device rate at the same channel count. No manual `--sampleformat` or channel conversion |
 | Mixer backends | Software, none, and build-dependent hardware and script mixers | Out of scope for local gain and hardware control | Partial: software, none, and Linux ALSA hardware (falls back to software if initialization fails); script mode warns and uses software |
 | Daemon and service integration | Unix daemon mode with priority, user/group and PID-file handling | Out of scope | Partial: Unix daemon mode and priority, but no user/group switch. Linux systemd readiness indicates clock sync; playback status is reported separately |
-| Log sinks and filters | Snapcast levels and tags; stdout, stderr, null, file, and platform system logging | Emits `tracing` events; consumer chooses the subscriber | Partial: Snapcast-style flags and `RUST_LOG` override; `system` is an alias for stderr, not syslog |
+| Log sinks and filters | Snapcast levels and tags; stdout, stderr, null, file, and platform system logging | Emits `tracing` events; consumer chooses the subscriber | Partial: Rust installs a journald-first tracing subscriber with `RUST_LOG` control and an stderr fallback when journald is unavailable. |
 
 See the Rust [CLI reference](cli-reference.md) and crate manifests
 ([library][library-features], [binary][cli-features]) for exact flags and
@@ -64,17 +64,17 @@ The table below is a strict option-by-option comparison against upstream
 | `--cert-key` | `--cert-key` | Partial | Accepted only for `wss://`; rejected for `tcp://` and `ws://`. |
 | `--key-password` | `--key-password` | Partial | Parsed for `wss://`, but encrypted private keys are currently unsupported. |
 | `--server-cert[=<path>]` | `--server-cert[=<path>]` | Partial | Accepted only for `wss://`; rejected for `tcp://` and `ws://`. |
-| `-l`, `--list` | `-l`, `--list` | Partial | Upstream lists backend-specific devices; Rust lists CPAL-facing devices only. |
-| `-s`, `--soundcard` | `-s`, `--soundcard` | Match | Same selector semantics (`default`, index, or device name) for the active CPAL playback backend; broader backend parity is tracked under `--player`. |
+| `-l`, `--list` | `-l`, `--list` | Partial | Linux bare `--list` matches the reference ALSA PCM hint listing, including descriptions; `--player cpal --list` lists CPAL configurations. Other upstream backend-specific listing paths are not implemented. |
+| `-s`, `--soundcard` | `-s`, `--soundcard` | Partial | CPAL supports `default`, index, or device name. ALSA supports `default` or PCM name but not numeric index selection; broader backend parity is tracked under `--player`. |
 | `--latency` | `--latency` | Match | Same high-level purpose. |
 | `--sampleformat` | `--sampleformat` | Gap | Rust rejects manual sample-format override. |
 | `--player` | `--player` | Gap | Upstream supports multiple backends/options; Rust supports `cpal` (default) and optional Linux `alsa` (`alsa-backend` feature), without backend parameters. |
 | `--sharingmode` | not available | Gap | Not implemented in Rust CLI. |
-| `--mixer` | `--mixer` | Partial | Present but behavior narrower than upstream backend-dependent implementation. |
+| `--mixer` | `--mixer` | Partial | Rust supports software and none, Linux ALSA hardware with software fallback, and a script mode that falls back to software; software curve options and script execution are not implemented. |
 | `-d`, `--daemon[=<priority>]` | `-d`, `--daemon[=<priority>]` (Unix) | Partial | Daemon mode exists, but user/group/PID handling is not parity-complete. |
 | `--user` | `--user` (rejected) | Gap | Option is parsed but intentionally unsupported in Rust. |
-| `--logsink` | `--logsink` | Partial | `system` in Rust maps to stderr, not native system logger behavior. |
-| `--logfilter` | `--logfilter` | Partial | Snapcast syntax is mapped to tracing directives; behavior is not identical. |
+| `--logsink` | not available | Gap | Removed from `snapclient-rs`; runtime logging sink is selected by journald availability with stderr fallback. |
+| `--logfilter` | `--logfilter` | Partial | Used as a fallback only when `RUST_LOG` is unset; converted to tracing directives for compatibility tags. |
 | `-v`, `--version` | `-V`, `--version` | Partial | Version output exists; short flag differs (`-v` upstream vs Clap `-V`). |
 | `--groff` | not available | Gap | Not implemented in Rust CLI. |
 
@@ -109,6 +109,8 @@ Status values: **Planned** → **In progress** → **Merged** → **Released**.
 | 2026-11-22 | Added ws run-loop regressions for handshake/time-sync, wirechunk audio delivery, and reconnect backoff stop behavior | M2 | [ws run tests](../crates/snapcast-client/src/lib.rs), [ws transport tests](../crates/snapcast-client/src/connection/ws.rs) |
 | 2026-11-23 | Added `--soundcard` CPAL selection by default/index/name and regression coverage for selector parsing and out-of-range error shape | M5 | [CLI mapping](../crates/snapclient-rs/src/cli.rs), [CPAL selection + tests](../crates/snapclient-rs/src/player/mod.rs), [CLI reference](./cli-reference.md) |
 | 2026-12-05 | Added upstream-compatible deprecated `--host`/`--port` handling and URL-precedence regressions | CLI parity | [CLI parsing + tests](../crates/snapclient-rs/src/cli.rs), [CLI reference](./cli-reference.md) |
+| 2027-01-01 | Matched Linux `--list` to the reference ALSA PCM listing by default, retaining explicit CPAL listing and documenting ALSA's name-only selection | CLI parity | [Listing implementation and regression test](../crates/snapclient-rs/src/main.rs), [CLI reference](./cli-reference.md) |
+| 2027-01-01 | Switched runtime logging initialization to journald-first tracing with `RUST_LOG` defaults and `log`-bridge forwarding in both binaries | CLI parity | [snapclient logging](../crates/snapclient-rs/src/logging.rs), [snapserver logging](../crates/snapserver-rs/src/logging.rs), [CLI reference](./cli-reference.md) |
 
 ### Tracking rules
 
