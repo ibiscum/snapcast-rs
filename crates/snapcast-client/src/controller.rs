@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use snapcast_proto::message::codec_header::CodecHeader;
@@ -38,6 +38,10 @@ pub struct Controller {
     server_settings: Option<ServerSettings>,
     event_tx: mpsc::Sender<ClientEvent>,
     audio_tx: mpsc::Sender<crate::AudioFrame>,
+    wirechunk_stats_last_log: Instant,
+    wirechunk_stats_chunks: u64,
+    wirechunk_stats_payload_bytes: u64,
+    wirechunk_stats_decoded_bytes: u64,
 }
 
 impl Controller {
@@ -73,6 +77,10 @@ impl Controller {
             server_settings: None,
             event_tx,
             audio_tx,
+            wirechunk_stats_last_log: Instant::now(),
+            wirechunk_stats_chunks: 0,
+            wirechunk_stats_payload_bytes: 0,
+            wirechunk_stats_decoded_bytes: 0,
         })
     }
 
@@ -392,9 +400,11 @@ impl Controller {
         match msg.payload {
             MessagePayload::WireChunk(wc) => {
                 if let Some(ref mut dec) = self.decoder {
+                    let payload_bytes = wc.payload.len();
                     let mut data = wc.payload;
                     if dec.decode(&mut data)? {
-                        let audio_permit = match self.audio_tx.try_reserve() {
+                        let decoded_bytes = data.len();
+                        let mut audio_permit = match self.audio_tx.try_reserve() {
                             Ok(permit) => Some(permit),
                             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                                 tracing::warn!(
@@ -434,7 +444,7 @@ impl Controller {
                         }
 
                         if let Some(samples) = samples_for_audio_tx.filter(|s| !s.is_empty()) {
-                            if let Some(permit) = audio_permit {
+                            if let Some(permit) = audio_permit.take() {
                                 permit.send(crate::AudioFrame {
                                     samples,
                                     sample_rate: self.sample_format.rate(),
@@ -444,6 +454,8 @@ impl Controller {
                                 });
                             }
                         }
+                        drop(audio_permit);
+                        self.log_wirechunk_stats(payload_bytes, decoded_bytes);
                     }
                 }
             }
@@ -627,6 +639,35 @@ impl Controller {
         if let Err(e) = self.event_tx.try_send(event) {
             tracing::warn!(error = %e, "dropping client event");
         }
+    }
+
+    fn log_wirechunk_stats(&mut self, payload_bytes: usize, decoded_bytes: usize) {
+        if !tracing::enabled!(tracing::Level::DEBUG) {
+            return;
+        }
+
+        self.wirechunk_stats_chunks = self.wirechunk_stats_chunks.saturating_add(1);
+        self.wirechunk_stats_payload_bytes = self
+            .wirechunk_stats_payload_bytes
+            .saturating_add(payload_bytes as u64);
+        self.wirechunk_stats_decoded_bytes = self
+            .wirechunk_stats_decoded_bytes
+            .saturating_add(decoded_bytes as u64);
+
+        if self.wirechunk_stats_last_log.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+
+        tracing::debug!(
+            chunks = self.wirechunk_stats_chunks,
+            payload_bytes = self.wirechunk_stats_payload_bytes,
+            decoded_bytes = self.wirechunk_stats_decoded_bytes,
+            "WireChunk hot-path stats (1s)"
+        );
+        self.wirechunk_stats_last_log = Instant::now();
+        self.wirechunk_stats_chunks = 0;
+        self.wirechunk_stats_payload_bytes = 0;
+        self.wirechunk_stats_decoded_bytes = 0;
     }
 }
 

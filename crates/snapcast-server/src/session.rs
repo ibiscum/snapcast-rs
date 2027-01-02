@@ -486,6 +486,13 @@ where
     } = args;
     let (mut reader, mut writer) = tokio::io::split(stream);
     let mut routing = routing_rx.borrow().clone();
+    let mut stats_last_log = std::time::Instant::now();
+    let mut stats_forwarded_chunks: u64 = 0;
+    let mut stats_skipped_stream_mismatch: u64 = 0;
+    let mut stats_skipped_muted: u64 = 0;
+    let mut stats_lagged_chunks: u64 = 0;
+    let mut stats_settings_updates: u64 = 0;
+    let mut stats_routing_updates: u64 = 0;
 
     loop {
         // Drain pending custom outbound before blocking on select.
@@ -511,6 +518,7 @@ where
                 let chunk = match chunk {
                     Ok(c) => c,
                     Err(broadcast::error::RecvError::Lagged(n)) => {
+                        stats_lagged_chunks = stats_lagged_chunks.saturating_add(n as u64);
                         tracing::warn!(skipped = n, "Broadcast lagged");
                         continue;
                     }
@@ -520,9 +528,16 @@ where
                     }
                 };
                 if !should_send_chunk(&chunk, &routing, ctx.send_audio_to_muted) {
+                    if chunk.stream_id != routing.stream_id {
+                        stats_skipped_stream_mismatch =
+                            stats_skipped_stream_mismatch.saturating_add(1);
+                    } else {
+                        stats_skipped_muted = stats_skipped_muted.saturating_add(1);
+                    }
                     continue;
                 }
                 write_chunk(&mut writer, chunk).await?;
+                stats_forwarded_chunks = stats_forwarded_chunks.saturating_add(1);
             }
             Ok(()) = routing_rx.changed() => {
                 let new = routing_rx.borrow().clone();
@@ -546,6 +561,7 @@ where
                 }
                 if should_apply_routing_update(&routing, &new, can_apply) {
                     routing = new;
+                    stats_routing_updates = stats_routing_updates.saturating_add(1);
                 }
             }
             msg = read_frame_from(&mut reader) => {
@@ -593,7 +609,29 @@ where
                     break Ok(());
                 };
                 write_settings(&mut writer, update).await?;
+                stats_settings_updates = stats_settings_updates.saturating_add(1);
             }
+        }
+
+        if stats_last_log.elapsed() >= std::time::Duration::from_secs(1) {
+            tracing::debug!(
+                client_id = %client_id,
+                stream_id = %routing.stream_id,
+                forwarded_chunks = stats_forwarded_chunks,
+                skipped_stream_mismatch = stats_skipped_stream_mismatch,
+                skipped_muted = stats_skipped_muted,
+                lagged_chunks = stats_lagged_chunks,
+                settings_updates = stats_settings_updates,
+                routing_updates = stats_routing_updates,
+                "Session fanout hot-path stats (1s)"
+            );
+            stats_last_log = std::time::Instant::now();
+            stats_forwarded_chunks = 0;
+            stats_skipped_stream_mismatch = 0;
+            stats_skipped_muted = 0;
+            stats_lagged_chunks = 0;
+            stats_settings_updates = 0;
+            stats_routing_updates = 0;
         }
     }
 }

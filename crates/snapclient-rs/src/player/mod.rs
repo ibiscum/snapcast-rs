@@ -197,6 +197,9 @@ fn select_device_by_index<T>(
 
 #[derive(Default)]
 struct RtAudioCounters {
+    callbacks: AtomicUsize,
+    silence_fallbacks: AtomicUsize,
+    format_mismatches: AtomicUsize,
     resampler_errors: AtomicUsize,
     adaptive_ratio_errors: AtomicUsize,
     cpal_stream_errors: AtomicUsize,
@@ -206,6 +209,18 @@ struct RtAudioCounters {
 
 impl RtAudioCounters {
     fn log_and_reset(&self) {
+        let callbacks = self.callbacks.swap(0, Ordering::Relaxed);
+        let silence_fallbacks = self.silence_fallbacks.swap(0, Ordering::Relaxed);
+        let format_mismatches = self.format_mismatches.swap(0, Ordering::Relaxed);
+        if callbacks > 0 {
+            tracing::debug!(
+                callbacks,
+                silence_fallbacks,
+                format_mismatches,
+                "Audio callback hot-path stats (1s)"
+            );
+        }
+
         let resampler_errors = self.resampler_errors.swap(0, Ordering::Relaxed);
         if resampler_errors > 0 {
             tracing::warn!(count = resampler_errors, "Resampling callback failures");
@@ -343,7 +358,6 @@ fn run_cpal(
     let stream_cb = Arc::clone(&stream);
     let tp_cb = Arc::clone(&time_provider);
     let rt_counters = Arc::new(RtAudioCounters::default());
-    #[cfg(feature = "resampler")]
     let rt_counters_cb = Arc::clone(&rt_counters);
     let rt_counters_error_cb = Arc::clone(&rt_counters);
     let decode_plan = output_decode_plan(format, encoding);
@@ -354,6 +368,7 @@ fn run_cpal(
     let cpal_stream = device.build_output_stream(
         config,
         move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+            rt_counters_cb.callbacks.fetch_add(1, Ordering::Relaxed);
             let num_frames = data.len() / device_channels;
 
             let timestamp = info.timestamp();
@@ -373,12 +388,20 @@ fn run_cpal(
                     pcm.fill(0);
                     let mut s = stream_cb.lock().unwrap_or_else(|e| e.into_inner());
                     if s.format() == format && s.encoding() == encoding {
-                        s.get_player_chunk_or_silence(
+                        if !s.get_player_chunk_or_silence(
                             server_now,
                             buffer_dac_usec + offset_usec,
                             pcm,
                             frames,
-                        );
+                        ) {
+                            rt_counters_cb
+                                .silence_fallbacks
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
+                    } else {
+                        rt_counters_cb
+                            .format_mismatches
+                            .fetch_add(1, Ordering::Relaxed);
                     }
                 })
                 .is_err()
@@ -392,6 +415,9 @@ fn run_cpal(
             } else {
                 let mut s = stream_cb.lock().unwrap_or_else(|e| e.into_inner());
                 if s.format() != format || s.encoding() != encoding {
+                    rt_counters_cb
+                        .format_mismatches
+                        .fetch_add(1, Ordering::Relaxed);
                     data.fill(0.0);
                     return;
                 }
@@ -401,12 +427,16 @@ fn run_cpal(
                     return;
                 }
                 pcm_buf.resize(num_frames * frame_size, 0);
-                s.get_player_chunk_or_silence(
+                if !s.get_player_chunk_or_silence(
                     server_now,
                     buffer_dac_usec + (num_frames as i64 * 1_000_000) / i64::from(device_rate),
                     &mut pcm_buf,
                     num_frames as u32,
-                );
+                ) {
+                    rt_counters_cb
+                        .silence_fallbacks
+                        .fetch_add(1, Ordering::Relaxed);
+                }
                 drop(s);
                 write_samples_to_output_with_plan(data, &pcm_buf, decode_plan);
             }
@@ -414,6 +444,9 @@ fn run_cpal(
             {
                 let mut s = stream_cb.lock().unwrap_or_else(|e| e.into_inner());
                 if s.format() != format || s.encoding() != encoding {
+                    rt_counters_cb
+                        .format_mismatches
+                        .fetch_add(1, Ordering::Relaxed);
                     data.fill(0.0);
                     return;
                 }
@@ -423,12 +456,16 @@ fn run_cpal(
                     return;
                 }
                 pcm_buf.resize(num_frames * frame_size, 0);
-                s.get_player_chunk_or_silence(
+                if !s.get_player_chunk_or_silence(
                     server_now,
                     buffer_dac_usec + (num_frames as i64 * 1_000_000) / i64::from(device_rate),
                     &mut pcm_buf,
                     num_frames as u32,
-                );
+                ) {
+                    rt_counters_cb
+                        .silence_fallbacks
+                        .fetch_add(1, Ordering::Relaxed);
+                }
                 drop(s);
                 write_samples_to_output_with_plan(data, &pcm_buf, decode_plan);
             }

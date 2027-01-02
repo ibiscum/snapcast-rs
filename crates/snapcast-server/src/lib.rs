@@ -588,7 +588,19 @@ fn spawn_stream_encoder(
 
         rt.block_on(async {
             let mut next_tick: Option<tokio::time::Instant> = None;
+            let mut stats_last_log = std::time::Instant::now();
+            let mut stats_in_chunks: u64 = 0;
+            let mut stats_in_bytes: u64 = 0;
+            let mut stats_out_chunks: u64 = 0;
+            let mut stats_out_bytes: u64 = 0;
             while let Some(frame) = rx.recv().await {
+                stats_in_chunks = stats_in_chunks.saturating_add(1);
+                let input_bytes = match &frame.data {
+                    AudioData::F32(samples) => samples.len() * std::mem::size_of::<f32>(),
+                    AudioData::Pcm(bytes) => bytes.len(),
+                };
+                stats_in_bytes = stats_in_bytes.saturating_add(input_bytes as u64);
+
                 // Pace F32 sources to realtime (pipe sources pace naturally via blocking read)
                 if let AudioData::F32(ref samples) = frame.data {
                     let num_frames = samples.len() / channels.max(1) as usize;
@@ -618,6 +630,8 @@ fn spawn_stream_encoder(
                 let pending = enc.pending_frames();
                 match enc.encode(&frame.data) {
                     Ok(encoded) if !encoded.data.is_empty() => {
+                        stats_out_chunks = stats_out_chunks.saturating_add(1);
+                        stats_out_bytes = stats_out_bytes.saturating_add(encoded.data.len() as u64);
                         let _ = chunk_tx.send(WireChunkData {
                             stream_id: stream_id.clone(),
                             timestamp_usec: encoder::first_sample_timestamp_usec(
@@ -632,6 +646,23 @@ fn spawn_stream_encoder(
                         tracing::warn!(stream = %stream_id, error = %e, "Encode failed");
                     }
                     _ => {} // encoder buffering
+                }
+
+                if stats_last_log.elapsed() >= std::time::Duration::from_secs(1) {
+                    tracing::debug!(
+                        stream = %stream_id,
+                        codec = enc.name(),
+                        in_chunks = stats_in_chunks,
+                        in_bytes = stats_in_bytes,
+                        out_chunks = stats_out_chunks,
+                        out_bytes = stats_out_bytes,
+                        "Stream encoder hot-path stats (1s)"
+                    );
+                    stats_last_log = std::time::Instant::now();
+                    stats_in_chunks = 0;
+                    stats_in_bytes = 0;
+                    stats_out_chunks = 0;
+                    stats_out_bytes = 0;
                 }
             }
         });

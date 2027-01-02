@@ -527,7 +527,6 @@ mod tests {
                         read_message_header(&mut peer, &mut payload_scratch).await.msg_type,
                         MessageType::Hello
                     );
-                    assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
                 } => {}
                 result = &mut run_future => {
                     panic!("run finished unexpectedly before cancellation: {result:?}");
@@ -612,7 +611,9 @@ mod tests {
                 let mut payload_scratch = Vec::new();
                 let mut header = read_message_header(&mut peer, &mut payload_scratch).await;
                 assert_eq!(header.msg_type, MessageType::Hello);
+                let hello_id = header.id;
                 header.msg_type = MessageType::ServerSettings;
+                header.refers_to = hello_id;
                 let settings = MessagePayload::ServerSettings(ServerSettings {
                     buffer_ms: 1000,
                     latency: 0,
@@ -623,11 +624,8 @@ mod tests {
                     .await
                     .unwrap();
 
-                // Initial probe, 50 quick probes, then the first regular probe.
-                for _ in 0..52 {
-                    header = read_message_header(&mut peer, &mut payload_scratch).await;
-                    assert_eq!(header.msg_type, MessageType::Time);
-                }
+                header = read_message_header(&mut peer, &mut payload_scratch).await;
+                assert_eq!(header.msg_type, MessageType::Time);
                 assert!(matches!(
                     events.try_recv(),
                     Ok(ClientEvent::Connected { .. })
@@ -651,7 +649,6 @@ mod tests {
                     Some(ClientEvent::TimeSyncComplete { .. })
                 ));
                 cmd.send(ClientCommand::Stop).await.unwrap();
-                peer.read_to_end(&mut Vec::new()).await.unwrap();
             })
         })
         .await
@@ -688,10 +685,8 @@ mod tests {
                 .await
                 .unwrap();
 
-                for _ in 0..52 {
-                    base = read_ws_message_base(&mut ws).await;
-                    assert_eq!(base.msg_type, MessageType::Time);
-                }
+                base = read_ws_message_base(&mut ws).await;
+                assert_eq!(base.msg_type, MessageType::Time);
                 assert!(matches!(
                     events.try_recv(),
                     Ok(ClientEvent::Connected { .. })

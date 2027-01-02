@@ -52,6 +52,9 @@ pub(crate) async fn pump_pcm<R: AsyncRead + Unpin>(
 
     let mut buf = vec![0u8; chunk_bytes];
     let mut interval = pace.map(tokio::time::interval);
+    let mut stats_last_log = std::time::Instant::now();
+    let mut stats_chunks: u64 = 0;
+    let mut stats_bytes: u64 = 0;
     loop {
         if let Some(iv) = interval.as_mut() {
             iv.tick().await;
@@ -70,6 +73,21 @@ pub(crate) async fn pump_pcm<R: AsyncRead + Unpin>(
         };
         if tx.send(frame).await.is_err() {
             return PumpEnd::TxClosed;
+        }
+        stats_chunks = stats_chunks.saturating_add(1);
+        stats_bytes = stats_bytes.saturating_add(chunk_bytes as u64);
+        if stats_last_log.elapsed() >= Duration::from_secs(1) {
+            tracing::debug!(
+                chunks = stats_chunks,
+                bytes = stats_bytes,
+                chunk_frames,
+                chunk_bytes,
+                paced = pace.is_some(),
+                "PCM ingest hot-path stats (1s)"
+            );
+            stats_last_log = std::time::Instant::now();
+            stats_chunks = 0;
+            stats_bytes = 0;
         }
     }
 }
