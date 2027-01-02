@@ -29,7 +29,7 @@ hkdf = "0.13.0"
 sha2 = "^0.11.1"
 
 # Logging
-tracing = { version = "0.1", features = ["release_max_level_info"] }
+tracing = { version = "0.1", features = ["release_max_level_debug"] }
 tracing-log = "0.2"
 tracing-journald = "0.3"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "registry", "std", "fmt"] }

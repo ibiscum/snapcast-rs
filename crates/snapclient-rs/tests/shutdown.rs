@@ -22,7 +22,7 @@ impl Drop for ClientProcess {
 fn spawn_client(url: &str) -> ClientProcess {
     ClientProcess(
         Command::new(env!("CARGO_BIN_EXE_snapclient-rs"))
-            .args(["--logsink", "null", url])
+            .arg(url)
             .env_remove("RUST_LOG")
             .stdout(Stdio::null())
             .spawn()
