@@ -817,3 +817,35 @@ cargo flamegraph -j 1 -p snapclient-rs --release -- [args...]
 cargo test -j 1 -p snapcast-client stream::tests::
 ```
 
+## 12) Tight one-run debug capture (journald)
+
+Use this when you want one focused log capture that combines:
+
+- `snapcast_client::connection=debug`
+- `snapcast_client::controller=debug`
+- `snapcast_client::stream=debug`
+- `snapclient_rs::player=debug`
+
+```bash
+# 1) Set debug targets for the next service run
+sudo -A systemctl set-environment RUST_LOG='info,snapcast_client::connection=debug,snapcast_client::controller=debug,snapcast_client::stream=debug,snapclient_rs::player=debug'
+
+# 2) Restart to apply
+sudo -A systemctl restart snapclient-rs.service
+
+# 3) Capture only this invocation for ~90s
+INVOCATION_ID="$(systemctl show -p InvocationID --value snapclient-rs.service)"
+sudo -A timeout 90s journalctl --no-pager -o short-iso -f _SYSTEMD_INVOCATION_ID="$INVOCATION_ID" \
+  | tee /home/ulf/data/snapcast-rs/alsa_buffer_tight.log
+
+# 4) Restore environment
+sudo -A systemctl unset-environment RUST_LOG
+```
+
+Quick triage filter:
+
+```bash
+rg -n 'WARN|ERROR|xrun|EPIPE|ESTRPIPE|disconnect|timed out|Hard sync|Resampling|ALSA buffer timing snapshot' \
+  /home/ulf/data/snapcast-rs/alsa_buffer_tight.log
+```
+

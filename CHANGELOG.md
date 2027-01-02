@@ -19,6 +19,7 @@
 * **logging:** switch `snapclient-rs` and `snapserver-rs` startup logging initialization to a shared journald-first tracing setup with `RUST_LOG` defaults, `tracing-log` bridge forwarding, and stderr fallback when journald is unavailable
 * **snapclient-rs CLI:** remove `--logsink`; sink selection now comes from journald availability with stderr fallback, and runtime filtering remains controlled by `RUST_LOG`/`--logfilter`
 * **snapclient-rs/player:** remove tracing calls from real-time audio callback/write paths and replace callback-side diagnostics with atomic counters flushed periodically from a non-callback reporting thread
+* **snapcast-client/snapclient-rs:** add targeted debug tracing for stream read disconnects, ALSA delay/buffer timing snapshots, adaptive ALSA ratio updates, and EPIPE/ESTRPIPE recovery details to simplify snapserver→snapclient and ALSA buffer-path troubleshooting
 
 ### Performance Improvements
 
@@ -56,6 +57,7 @@
 * **snapclient buffers:** add a manual `RUST_LOG` run command in `docs/snapclient-buffers.md` for `hw:CARD=PCH,DEV=0` debugging (`snapcast_client::stream=debug`, `snapclient_rs::player=debug`) after stopping the system service
 * **snapclient buffers:** add explicit post-run next steps in `docs/snapclient-buffers.md` for same-device `hw` validation (RT scheduling with `chrt`, `/proc/asound` status watch, and `dmesg`/journal warning capture)
 * **snapclient buffers:** add higher RT-priority troubleshooting commands in `docs/snapclient-buffers.md` (example `chrt -f 75` plus `chrt -p` verification)
+* **profiling:** add a one-run journald capture recipe in `docs/snapclient-profiling.md` to collect `connection`/`controller`/`stream`/`player` debug logs for a single `snapclient-rs` invocation and a matching quick-triage `rg` filter
 
 ## [0.19.0-ibiscum.3]
 

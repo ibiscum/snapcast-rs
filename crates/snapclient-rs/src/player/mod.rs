@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use snapcast_client::AudioFrame;
 use snapcast_client::connection::now_usec;
@@ -619,11 +619,23 @@ fn run_alsa(
             #[cfg(target_os = "linux")]
             crate::notify_status(&format!("Playing {device_rate} Hz/{device_channels} ch"));
 
+            let timing_debug_enabled = tracing::enabled!(tracing::Level::DEBUG);
+            let mut last_timing_debug_log = Instant::now();
             while matches!(stop.has_changed(), Ok(false)) {
-                let device_delay_frames = pcm
-                    .delay()
-                    .map(|d| (d.max(0) as i64).max(period_frames as i64))
-                    .unwrap_or(period_frames as i64);
+                let should_log_timing =
+                    timing_debug_enabled && last_timing_debug_log.elapsed() >= Duration::from_secs(1);
+                let device_delay_frames = match pcm.delay() {
+                    Ok(delay) => (delay.max(0) as i64).max(period_frames as i64),
+                    Err(error) => {
+                        tracing::debug!(
+                            backend = "alsa",
+                            error = %error,
+                            fallback_frames = period_frames,
+                            "Failed to query ALSA PCM delay; using period fallback"
+                        );
+                        period_frames as i64
+                    }
+                };
                 #[cfg(all(feature = "resampler", feature = "adaptive-resampling"))]
                 let resampler_delay_frames = resampler
                     .as_ref()
@@ -633,6 +645,18 @@ fn run_alsa(
                 let resampler_delay_frames = 0i64;
                 let total_delay_frames = device_delay_frames + resampler_delay_frames;
                 let buffer_dac_usec = (total_delay_frames * 1_000_000) / i64::from(device_rate);
+                if should_log_timing {
+                    tracing::debug!(
+                        backend = "alsa",
+                        period_frames,
+                        device_delay_frames,
+                        resampler_delay_frames,
+                        total_delay_frames,
+                        buffer_dac_usec,
+                        "ALSA buffer timing snapshot"
+                    );
+                    last_timing_debug_log = Instant::now();
+                }
                 let server_now = {
                     let tp = time_provider.lock().unwrap_or_else(|e| e.into_inner());
                     now_usec() + tp.diff_to_server_usec()
@@ -722,14 +746,36 @@ fn run_alsa(
                 if let (Some(ref mut r), Some(ref mut ctl)) =
                     (resampler.as_mut(), drift_controller.as_mut())
                 {
-                    if let Ok(delay_frames) = pcm.delay() {
-                        if let Some(ratio) = ctl.update(delay_frames.max(0) as f64) {
-                            if r.set_ratio_relative(ratio, true).is_err() {
-                                rt_counters
-                                    .alsa_ratio_errors
-                                    .fetch_add(1, Ordering::Relaxed);
+                    match pcm.delay() {
+                        Ok(delay_frames) => {
+                            if let Some(ratio) = ctl.update(delay_frames.max(0) as f64) {
+                                match r.set_ratio_relative(ratio, true) {
+                                    Ok(()) => tracing::debug!(
+                                        backend = "alsa",
+                                        delay_frames = delay_frames.max(0),
+                                        ratio,
+                                        "Adaptive ALSA resampling ratio updated"
+                                    ),
+                                    Err(error) => {
+                                        tracing::debug!(
+                                            backend = "alsa",
+                                            error = %error,
+                                            delay_frames = delay_frames.max(0),
+                                            ratio,
+                                            "Adaptive ALSA resampling ratio update failed"
+                                        );
+                                        rt_counters
+                                            .alsa_ratio_errors
+                                            .fetch_add(1, Ordering::Relaxed);
+                                    }
+                                }
                             }
                         }
+                        Err(error) => tracing::debug!(
+                            backend = "alsa",
+                            error = %error,
+                            "Failed to query ALSA PCM delay for adaptive ratio update"
+                        ),
                     }
                 }
             }
@@ -816,6 +862,18 @@ fn write_alsa_frames<T: Copy>(
         match io.writei(&output[offset..]) {
             Ok(written_frames) => offset += written_frames * device_channels,
             Err(err) if matches!(err.errno(), libc::EPIPE | libc::ESTRPIPE) => {
+                let remaining_samples = output.len().saturating_sub(offset);
+                let attempted_frames = remaining_samples / device_channels.max(1);
+                tracing::debug!(
+                    backend = "alsa",
+                    errno = err.errno(),
+                    error = %err,
+                    offset_samples = offset,
+                    total_samples = output.len(),
+                    attempted_frames,
+                    device_channels,
+                    "ALSA write interrupted by xrun/stream suspend; preparing device"
+                );
                 rt_counters.alsa_xruns.fetch_add(1, Ordering::Relaxed);
                 pcm.prepare()?;
                 break;

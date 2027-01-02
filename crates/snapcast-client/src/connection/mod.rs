@@ -331,7 +331,8 @@ impl TcpConnection {
     async fn recv_from_stream(&mut self) -> Result<TypedMessage> {
         let stream = self.stream.as_mut().context("not connected")?;
         let result = self.reader.read_frame(stream).await;
-        if result.is_err() {
+        if let Err(error) = &result {
+            tracing::debug!(error = %error, "read_frame failed; disconnecting stream");
             self.stream = None;
             self.reader.reset();
         }
